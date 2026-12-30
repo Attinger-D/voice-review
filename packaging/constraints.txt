@@ -22,7 +22,9 @@ numpy==2.1.1
 onnxruntime==1.30.0
 packaging==24.1
 protobuf==7.36.1
-PyMuPDF==1.27.2.2
+pypdfium2==5.15.2
+pypdf==7.1.1
+pillow==10.4.0
 PyYAML==6.0.2
 requests==2.32.3
 sympy==1.14.0

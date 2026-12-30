@@ -13,6 +13,7 @@ import argparse
 import json
 import os
 import shutil
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -52,6 +53,14 @@ def fetch(fn, *args, **kw):
             time.sleep(5 * attempt)
 
 
+def sysctl(name):
+    """A number macOS reports about this computer, or 0 when it does not know the name."""
+    try:
+        return int(subprocess.run(["sysctl", "-n", name], capture_output=True, text=True, timeout=10).stdout.strip() or 0)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return 0
+
+
 def physical_cores():
     try:  # Linux: distinct (socket, core) pairs
         ids, phys = set(), "0"
@@ -88,9 +97,15 @@ def copy_tree(src, dest):
     return n
 
 
-cores, ram = physical_cores(), ram_gb()
-model = a.model or ("large-v3-turbo" if cores >= 8 and ram >= 15 else "small")
-threads = max(2, min(4, cores // 2))
+cfg_path = PREFIX / "config.json"
+cfg = json.loads(cfg_path.read_text(encoding="utf-8")) if cfg_path.exists() else {}
+# Apple's processors: count the fast cores and use up to 4 of them; the slow ones are left for everything else. Until
+# 2026-12-30 a Mac's cores were halved twice, so an 8-core Mac transcribed with 2 threads (the first Mac user: "very slow").
+fast = sysctl("hw.perflevel0.physicalcpu") if sys.platform == "darwin" else 0
+cores, ram = fast or (sysctl("hw.physicalcpu") if sys.platform == "darwin" else 0) or physical_cores(), ram_gb()
+threads = max(2, min(4, fast or cores // 2))
+# an update keeps the speech model chosen at the first installation, unless --model asks for another
+model = a.model or cfg.get("model") or ("large-v3-turbo" if cores >= 8 and ram >= 15 else "small")
 print(f"    this computer: {cores} CPU cores, {ram:.0f} GB RAM -> speech model {model}, {threads} threads")
 print(f"    models folder: {SHARED}")
 
@@ -132,8 +147,6 @@ try:
 except ImportError as e:
     print(f"    WARNING: safe mode will not work, llama-cpp-python is missing ({e})")
 
-cfg_path = PREFIX / "config.json"
-cfg = json.loads(cfg_path.read_text(encoding="utf-8")) if cfg_path.exists() else {}
 cfg.update({"model": model, "threads": threads})
 cfg.pop("lang", None)  # the language is chosen in the window
 cfg.setdefault("author", os.environ.get("USER", "Reviewer"))

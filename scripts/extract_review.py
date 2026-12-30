@@ -28,50 +28,29 @@ from pathlib import Path
 VIDEO_EXTS = {".mp4", ".m4v", ".mov", ".webm", ".mkv"}
 LOOKBACK_S = 20
 
-import fitz
-
-KIND = {fitz.PDF_ANNOT_HIGHLIGHT: "highlight", fitz.PDF_ANNOT_UNDERLINE: "underline",
-        fitz.PDF_ANNOT_STRIKE_OUT: "strike-out", fitz.PDF_ANNOT_SQUIGGLY: "squiggly",
-        fitz.PDF_ANNOT_SQUARE: "region", fitz.PDF_ANNOT_CIRCLE: "region",
-        fitz.PDF_ANNOT_TEXT: "note", fitz.PDF_ANNOT_FREE_TEXT: "text box"}
-MARKUP = {fitz.PDF_ANNOT_HIGHLIGHT, fitz.PDF_ANNOT_UNDERLINE, fitz.PDF_ANNOT_STRIKE_OUT, fitz.PDF_ANNOT_SQUIGGLY}
-
-
-def rects_of(a):
-    v = a.vertices or []
-    if a.type[0] in MARKUP and len(v) >= 4:
-        return [fitz.Quad(v[i:i + 4]).rect for i in range(0, len(v) - 3, 4)]
-    return [a.rect]
-
-
-def inside(w, rects):
-    p = fitz.Point((w[0] + w[2]) / 2, (w[1] + w[3]) / 2)
-    return any(r.contains(p) for r in rects)
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "app"))
+try:  # the app's PDF engine (2026-11-18): pypdfium2 + pypdf; PyMuPDF only where those are missing
+    import pdf_free as PDF
+except ImportError:
+    import pdf_mupdf as PDF
 
 
 def extract(pdf, context=True, crops=None):
-    doc = fitz.open(pdf)
-    items = []
-    for page in doc:
-        words = page.get_text("words")
-        blocks = {b[5]: b[4] for b in page.get_text("blocks")}
-        for a in page.annots():
-            t = a.type[0]
-            if t not in KIND:
-                continue
-            rects = rects_of(a)
-            hit = [w for w in words if inside(w, rects)]
-            item = {"page": page.number + 1, "label": page.get_label() or "", "kind": KIND[t],
-                    "author": a.info.get("title", ""), "text": " ".join(w[4] for w in hit),
-                    "comment": (a.info.get("content") or "").strip(),
-                    "y": rects[0].y0, "x": rects[0].x0, "rect": [round(c, 1) for c in fitz.Rect(a.rect)]}
-            if context and hit and item["kind"] != "region":
-                ids = sorted({w[5] for w in hit})
-                item["context"] = " ".join(" ".join(blocks.get(i, "").split()) for i in ids)
+    """Every highlight, underline, strike-out, squiggly, box, circle, sticky note and text box, in page order."""
+    with PDF.Doc(Path(pdf).read_bytes()) as doc:
+        labels = [p["label"] for p in doc.pages_info()]
+        items = []
+        for a in doc.annots_all():
+            pno, rects = a["page"], a["rects"]
+            item = {"page": pno + 1, "label": labels[pno], "kind": a["kind"], "author": a["title"],
+                    "text": " ".join(a["words"]), "comment": (a["content"] or "").strip(),
+                    "y": rects[0][1], "x": rects[0][0], "rect": [round(c, 1) for c in a["rect"]]}
+            if context and a["words"] and item["kind"] != "region":
+                item["context"] = a["context"]
             if crops and item["kind"] == "region":
                 crops.mkdir(parents=True, exist_ok=True)
-                f = crops / f"p{page.number + 1:03d}_y{int(rects[0].y0):04d}.png"
-                page.get_pixmap(clip=a.rect + (-6, -6, 6, 6), dpi=150).save(f)
+                f = crops / f"p{pno + 1:03d}_y{int(rects[0][1]):04d}.png"
+                f.write_bytes(doc.crop_png(pno, a["rect"], dpi=150))
                 item["image"] = str(f)
             items.append(item)
     items.sort(key=lambda i: (i["page"], i["y"], i["x"]))
@@ -159,7 +138,6 @@ def video_markdown(review_json: Path, items):
 def extract_md(path: Path):
     """A Markdown review (2026-10-29): the CriticMarkup comments, numbered in reading order, each with its
     highlighted words and the paragraph around them (search the source .md with that paragraph)."""
-    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "app"))
     import md_review
     clean, cs = md_review.parse(path.read_text(encoding="utf-8-sig"))
     items = []

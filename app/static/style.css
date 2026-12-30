@@ -245,6 +245,16 @@ header #finishBtn { background: #2e5e33; color: #fff; border-color: #2e5e33; fon
   background: #2f6fb3; color: #fff; border: 1px solid #2f6fb3; }
 #closedScreen .cs-open:hover { background: #3a82cf; }
 #csList { display: flex; flex-direction: column; gap: 6px; }
+#csList:not(.all) button:nth-child(n+4) { display: none; }   /* three recent files; "+ n more" shows the rest */
+#closedScreen .cs-more { margin-top: 6px; padding: 3px 12px; font-size: 14px; background: transparent; color: #9fd0ff;
+  border: 1px solid #3a4d60; }
+#closedScreen .cs-openRow { margin-top: 4px; }
+#closedScreen .cs-open { margin-top: 0; }
+#closedScreen .cs-path { display: flex; gap: 8px; margin: 4px 0 6px; }
+#closedScreen .cs-path input { flex: 1; min-width: 0; font: inherit; font-size: 15px; padding: 8px 10px; border-radius: 8px;
+  border: 1px solid #3a4d60; background: #263646; color: #eef2f6; }
+#closedScreen .cs-path button { padding: 8px 16px; background: #263646; color: #eef2f6; border: 1px solid #3a4d60; }
+#closedScreen .cs-done { margin-top: 22px; color: #a9b8c6; font-size: 15px; }
 #csList button { text-align: left; padding: 8px 12px; background: #263646; color: #eef2f6; border: 1px solid #3a4d60;
   display: flex; flex-direction: column; }
 #csList button:hover { background: #2f4357; }
@@ -264,3 +274,91 @@ button.pill.approve[hidden] { display: none; }
 .badge.approve { background: #1f5fb0; }
 .finishRow.approveRow { border-color: #8fb3ea; background: #eef5ff; }
 .finishRow .fr-said { margin-top: 4px; color: #444; font-size: 12.5px; }
+
+/* Read aloud (2026-11-08): one group on the top bar; the paragraph being read is marked on the page */
+#readGroup { display: inline-flex; align-items: center; gap: 3px; }
+#readBtn { min-width: 74px; }
+/* speed while reading (2026-11-08c); in full screen at full brightness, like the safe-mode pill */
+.readSpeedBox { display: inline-flex; align-items: center; gap: 1px; }
+.readSpeedBox .rate { min-width: 40px; text-align: center; font-variant-numeric: tabular-nums; font-size: 13px; cursor: default; }
+header .readSpeedBox .spd { padding: 2px 7px; font-weight: 700; }
+#readGroup.tight #readPart { max-width: 46px; }
+#readGroup.tight #readBtn { min-width: 0; }
+body.readTight #zoomLabel { display: none; }
+#readGroup.tight .readSpeedBox .rate { min-width: 34px; }
+#readGroup.tight .readSpeedBox .spd { padding: 2px 5px; }
+#fsbar > #fsReadSpeed { opacity: 1; background: rgba(43, 45, 49, .7); border-radius: 10px; padding: 0 2px; color: #eee; }
+#fsbar #fsReadSpeed .spd { padding: 1px 7px; font-weight: 700; font-size: 14px; }
+#readBtn.reading { background: linear-gradient(90deg, #3d6b4f var(--p, 0%), #3a3d42 var(--p, 0%)); color: #fff; }
+#readPart { max-width: 128px; font: inherit; font-size: 13px; padding: 2px 2px; background: #3a3d42; color: #eee; border: 1px solid #555; border-radius: 4px; text-overflow: ellipsis; }
+#readLen { max-width: 62px; font: inherit; font-size: 13px; padding: 2px 2px; background: #3a3d42; color: #eee; border: 1px solid #555; border-radius: 4px; }
+.readcur { position: absolute; pointer-events: none; background: rgba(76, 175, 80, .13); border-left: 3px solid rgba(56, 142, 60, .75); border-radius: 2px; z-index: 1; }
+.markdown-body .readcur { background: rgba(76, 175, 80, .13); box-shadow: -6px 0 0 rgba(56, 142, 60, .75); border-radius: 2px; }
+#readSec label { display: block; margin: 3px 0 0 4px; }
+
+/* ---------- the bars after Daniel's comments on the numbered bars (2026-11-09c) ---------- */
+/* Comments: a switch, the first and most visible control */
+button.switch { display: inline-flex; align-items: center; gap: 7px; font-weight: 600; }
+button.switch::before { content: ""; flex: none; width: 30px; height: 17px; border-radius: 9px; background: #6b6f76;
+  box-shadow: inset 0 0 0 1px rgba(0,0,0,.25); transition: background .15s;
+  background-image: radial-gradient(circle at 8.5px 8.5px, #fff 6px, transparent 6.6px); }
+button.switch.on::before { background-color: #2e7dd7; background-image: radial-gradient(circle at 21.5px 8.5px, #fff 6px, transparent 6.6px); }
+header #toggleList { background: #44484f; border-color: #6b6f76; padding: 3px 12px 3px 8px; }
+header #toggleList.on { border-color: #2e7dd7; }
+.count { display: inline-block; min-width: 20px; padding: 0 6px; border-radius: 9px; background: #1f2023; font-size: 12px; text-align: center; }
+/* the words-first buttons */
+header #settingsBtn, header #helpBtn { font-weight: 600; }
+/* Full screen: bigger, and with room around it (Daniel, 2026-11-11, TODO item 9: "the full screen button is very small
+   ... a little bit more space around the button will help not to miss"). Every window: PDF, Markdown, video. */
+header #fullBtn { font-weight: 700; font-size: 15px; padding: 5px 16px; margin: 0 8px; border-radius: 6px;
+  background: #e6e8eb; color: #1d1f22; border: 1px solid #c8ccd1; flex: none; }
+header #fullBtn:hover { background: #ffffff; }
+header button.open, #fsbar button.open { background: #f3df7a; color: #222; border-color: #f3df7a; }
+#zoomLabel, #fsZoomLabel { font-variant-numeric: tabular-nums; }
+/* small panels opened from a button: zoom, reading */
+.popPanel { position: fixed; z-index: 45; display: flex; align-items: center; gap: 6px; padding: 8px 10px; border-radius: 8px;
+  background: #2b2d31; color: #eee; box-shadow: 0 6px 24px rgba(0,0,0,.45); font-size: 13px; }
+.popPanel button { background: #3a3d42; color: #eee; border-color: #555; }
+.popPanel button:hover { background: #4a4d52; }
+#zoomPop #zoomOut, #zoomPop #zoomIn { font-weight: 700; padding: 2px 10px; }
+#zoomRange { width: 150px; }
+.zoomPopLabel { min-width: 42px; text-align: center; font-variant-numeric: tabular-nums; }
+#readPop { flex-direction: column; align-items: stretch; gap: 8px; }
+#readPop label { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+#readPop select { font: inherit; font-size: 13px; padding: 2px 4px; background: #3a3d42; color: #eee; border: 1px solid #555; border-radius: 4px; max-width: 260px; }
+#readPop .readSpeedBox .spd { padding: 2px 8px; font-weight: 700; }
+#readMore { padding: 3px 6px; }
+#readGroup { gap: 2px; }
+/* the video window's Finish (Close file before 2026-11-09c) */
+header #closeFileBtn.finishLike { background: #2e5e33; color: #fff; border-color: #2e5e33; font-weight: 600; }
+
+/* Full screen: the page in the middle of the screen, the bar a column in the room on its left, the comments over the
+   right side ("in full screen mode, there is plenty of room around the page ... the page should be at the center
+   left-right of the screen"). Two documents side by side (duo) keep the old layout. */
+body.fs:not(.duo) aside#list { position: fixed; top: 0; right: 0; bottom: 0; z-index: 22; box-shadow: -4px 0 16px rgba(0,0,0,.3); }
+body.fs:not(.duo) #fsbar { top: 8px; left: 10px; right: auto; flex-direction: column; align-items: stretch; gap: 6px; padding: 8px; }
+body.fs:not(.duo) #fsbar > * { text-align: left; }
+body.fs:not(.duo) #fsbar #safePill, body.fs:not(.duo) #fsStatus { text-align: center; }
+#fsbar button { font-size: 13px; padding: 3px 9px; }
+#fsbar > #fsReadSpeed { align-self: center; }
+
+/* ---------- "No file open": Quit, and the files listed in the window ---------- */
+#closedScreen .cs-openRow { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+#closedScreen .cs-quitBtn { padding: 12px 20px; font-size: 16px; background: transparent; color: #cfd8e0; border: 1px solid #3a4d60; }
+#closedScreen .cs-quitBtn:hover { background: #263646; }
+#csBrowse { margin: 6px 0 4px; padding: 10px; border: 1px solid #3a4d60; border-radius: 10px; background: #1a2530; }
+.cb-places { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+#closedScreen .cb-places button { padding: 4px 10px; font-size: 13.5px; background: #263646; color: #cfe3f5; border: 1px solid #3a4d60; border-radius: 14px; }
+#closedScreen .cb-places button.here { background: #2f6fb3; border-color: #2f6fb3; color: #fff; }
+#closedScreen #cbForm { margin: 0 0 8px; }
+#closedScreen #cbForm button { padding: 6px 12px; }
+#cbList { max-height: 42vh; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; }
+#closedScreen #cbList button { display: flex; align-items: center; gap: 8px; text-align: left; padding: 5px 10px; font-size: 15px;
+  background: transparent; color: #eef2f6; border: 1px solid transparent; border-radius: 6px; }
+#closedScreen #cbList button:hover { background: #2f4357; border-color: #3a4d60; }
+#cbList b { font-weight: 500; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#cbList .cb-dir b { font-weight: 600; }
+#cbList .cb-when { color: #a9b8c6; font-size: 13px; white-space: nowrap; }
+#cbList .cb-ico { width: 20px; text-align: center; }
+#cbList .cb-none { color: #a9b8c6; font-size: 14px; margin: 6px 4px; }
+#closedScreen #cbNative { margin-top: 8px; }

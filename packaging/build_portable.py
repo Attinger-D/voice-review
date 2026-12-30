@@ -19,8 +19,10 @@ from pathlib import Path
 
 PY = "3.12.7"
 EMBED_URL = f"https://www.python.org/ftp/python/{PY}/python-{PY}-embed-amd64.zip"
-DEPS = ["faster-whisper==1.2.1", "pymupdf==1.27.2.2", "flask==3.1.1", "llama-cpp-python==0.3.36",
-        "markdown-it-py==3.0.0"]  # Markdown review (2026-10-29)
+# PDF engine since 2026-11-18: pypdfium2 (PDFium, BSD-3-Clause / Apache-2.0) + pypdf (BSD-3-Clause) + Pillow
+# (MIT-CMU) instead of PyMuPDF (AGPL-3.0). app\pdf_mupdf.py, the PyMuPDF fallback, is left out of the zip.
+DEPS = ["faster-whisper==1.2.1", "pypdfium2==5.15.2", "pypdf==7.1.1", "pillow==10.4.0", "flask==3.1.1",
+        "llama-cpp-python==0.3.36", "markdown-it-py==3.0.0"]  # Markdown review (2026-10-29)
 LLAMA_INDEX = "https://abetlen.github.io/llama-cpp-python/whl/cpu"  # PyPI has only the source; this is the CPU wheel
 VC_DLLS = ["msvcp140.dll", "msvcp140_1.dll", "msvcp140_2.dll", "vcruntime140_1.dll", "concrt140.dll"]
 HERE = Path(__file__).resolve().parent
@@ -57,7 +59,8 @@ def main():
             if src.exists() and not (py / dll).exists():
                 shutil.copy2(src, py / dll)
 
-        shutil.copytree(SKILL / "app", stage / "app", ignore=shutil.ignore_patterns("__pycache__", "backup_*"))
+        shutil.copytree(SKILL / "app", stage / "app",
+                        ignore=shutil.ignore_patterns("__pycache__", "backup_*", "*.bak*", "pdf_mupdf.py"))
         (stage / "scripts").mkdir()
         shutil.copy2(SKILL / "scripts" / "extract_review.py", stage / "scripts")
         shutil.copy2(HERE / "installer.py", stage)

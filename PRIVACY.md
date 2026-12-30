@@ -88,6 +88,9 @@ nothing. Then disconnect the computer, or block the app in the firewall, and it 
   address. The page loads nothing from the internet: no fonts, scripts, images or analytics.
   The browser program itself may still contact its maker, as it always does (updates, for
   example); that is the browser, not Voice Review, and it does not see your recordings.
+- **The app's window has its own browser profile**, separate from your normal one: it holds only the app's own
+  page settings. In that profile the microphone is allowed for the app's local address (`127.0.0.1`), so that you
+  are not asked each time.
 - **The microphone** records in that browser window while you dictate a comment. The recording
   goes to the local app only.
 - The one internet link in the app is the Attinger Consulting logo. It opens a web page only if
@@ -104,7 +107,8 @@ if you choose it in Settings, into the PDF itself). In the PDF, each comment car
   name**. Set your initials, or edit `config.json`, if your user name should not appear;
 - a marker `voice-review` used by the app to find its own comments.
 
-**Recordings never go into the PDF.** For a video, the comments go into `name_review.md` beside the video;
+**Recordings never go into the PDF.** "Save as .md" writes `name_comments.md` beside the document: your comments, their
+pages and the words they are about, without your initials; comments by other people keep their names. For a video, the comments go into `name_review.md` beside the video;
 the app's own working copy of them (with the video's full path, so it can find the video again) stays on your
 computer, in `%LOCALAPPDATA%\VoiceReview\videos`.
 
@@ -122,8 +126,9 @@ computer, in `%LOCALAPPDATA%\VoiceReview\videos`.
 | Which documents are open (file path, process number) | `%LOCALAPPDATA%\VoiceReview\open` | removed when the document is closed |
 | The models | `%LOCALAPPDATA%\VoiceReview\models` | until uninstalled |
 | Video reviews' working copies: each comment's time and text, and the video's full path | `%LOCALAPPDATA%\VoiceReview\videos` | until you delete them |
-| The last ten files you reviewed (their paths), for the Recent list after "Close file" | `%LOCALAPPDATA%\VoiceReview\recent.json` | the ten newest are kept |
-| A browser profile, used only if the app's window cannot open in your normal browser (for example behind a VPN) | `%LOCALAPPDATA%\VoiceReview\window-profile` | until you delete it |
+| **Copies of your review files** (the PDF with your comments), as they were before the app first saved into them in a session, in case a save goes wrong | `%LOCALAPPDATA%\VoiceReview\backups` | the forty newest are kept; delete them whenever you like |
+| The last ten files you reviewed (their paths), for the Recent list after "Finish" | `%LOCALAPPDATA%\VoiceReview\recent.json` | the ten newest are kept |
+| The browser profile of the app's window | `%LOCALAPPDATA%\VoiceReview\window-profile` | until you delete it |
 | A log: times, file names, errors | `%TEMP%\voice-review.log` (Linux, macOS: `/tmp/voice-review.log`) | until Windows cleans the temporary folder, or you delete it |
 
 The log never contains recordings. It contains document file names, and in one rare case the text

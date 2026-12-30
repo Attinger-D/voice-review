@@ -181,7 +181,7 @@ function renderList(order) {
   const L = $("list");
   if (!order.length) { L.innerHTML = `<div class="empty-list">No comments yet. Drag across text to highlight it.</div>`; return; }
   L.innerHTML = "";
-  L.appendChild(listHead(order, renderAll, deleteAll));
+  L.appendChild(listHead(order, renderAll, deleteAll, saveCommentsFile));
   const show = showDone();
   order.forEach((a, n) => {
     if (a.done && !show && a.id !== S.popupId) return;
@@ -210,6 +210,22 @@ function deleteAll() {
   if (S.recFor) stopDictation();  // its text finds no comment and is dropped
   closePopup(); S.annots = []; changed(); renderAll();
   toast("All comments deleted.", 4000);
+}
+async function saveCommentsFile() {  // "Save as .md": only the comments, in a file of their own (2026-12-30)
+  if (S.exporting) return;
+  S.exporting = true;
+  try {
+    const r = await fetch("/api/comments-file", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ...JSON.parse(payload()), order: ordered().map((a) => a.id) }) });
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.error);
+    const left = j.pending + (S.recFor ? 1 : 0), some = (n, one, many) => (n ? [`${n} ${n === 1 ? one : many}`] : []);
+    const warn = [...some(left, "is still being transcribed: save again when it is done", "are still being transcribed: save again when they are done"),
+      ...some(j.approve, "was rewritten by safe mode and waits for your approval", "were rewritten by safe mode and wait for your approval"),
+      ...some(j.flagged, "may not be courteous (⚠)", "may not be courteous (⚠)")];
+    toast(`Saved ${j.n} comment${j.n === 1 ? "" : "s"} in ${j.path}` + (warn.length ? `. Before you send it: ${warn.join("; ")}.` : ""), warn.length ? 14000 : 9000);
+  } catch (e) { toast("The comments file was not saved: " + e.message, 12000); }
+  finally { S.exporting = false; }
 }
 function scrollTo(a) {
   const el = S.pageEls[a.page], box = $("pages");
@@ -288,6 +304,7 @@ function onUp() {
 function copyMode(on) {
   S.copyMode = on;
   $("copyBtn").classList.toggle("on", on);
+  if ($("fsCopy")) $("fsCopy").classList.toggle("on", on);
   document.body.classList.toggle("copying", on);
   if (on) toast("Drag across the text you want to copy.", 3000);
 }
@@ -331,6 +348,14 @@ function openPopup(id, dictate) {
 function closePopup() {
   if (S.recFor) stopDictation();
   $("popup").hidden = true; S.popupId = null; renderAll();
+}
+// One easy key back to reading (Daniel, 2026-10-01, TODO item 1: "maybe the Z or something easy to tap", instead of
+// finding the small x with the mouse). Esc did it already, but in the browser's full screen Esc leaves full screen.
+// Z (or Ctrl+Z) whenever the comment text is not being typed in, and Ctrl+Enter at any time: stop the recording (it is
+// queued as before), close the box, give the keys back to the page. Full screen and the scroll position are kept.
+function backToReading() {
+  closePopup();
+  if (document.activeElement && document.activeElement !== document.body) document.activeElement.blur();
 }
 
 // ---------- moving the popup (Daniel, 2026-10-01/02: "move the comment box ... in full screen") ----------
@@ -626,9 +651,11 @@ function fsLayout(on) {
   requestAnimationFrame(() => {
     if (on) {
       S.prevScale = S.scale;
-      const maxH = Math.max(...S.doc.pages.map((p) => p.h));
-      S.scale = Math.min(Math.max(box.clientHeight / maxH, 0.4), 4);
-    } else if (S.prevScale) { S.scale = S.prevScale; S.prevScale = null; }
+      S.scale = fsFit();
+    } else {
+      box.style.paddingLeft = box.style.paddingRight = "";
+      if (S.prevScale) { S.scale = S.prevScale; S.prevScale = null; }
+    }
     applyScale();
     if (cur >= 0) box.scrollTop = S.pageEls[cur].offsetTop;
     if (S.popupId) placePopup(false); // the other mode has its own remembered spot
@@ -636,18 +663,42 @@ function fsLayout(on) {
   });
 }
 document.addEventListener("fullscreenchange", () => fsLayout(!!document.fullscreenElement));
+// The full-screen scale (version 2026-11-10a). Daniel, on a landscape slide: "when I have the comments open in full
+// screen mode, ... the right side of the slide is hiding behind the comments". The page still fills the screen height,
+// centred, whenever the comment list is closed, or open and clear of the page (any portrait page on a wide screen). Only
+// when the open list would cover the page is the page scaled to the room between the bar column and the list, and
+// centred there; closing the list gives it the whole screen back. Two documents side by side keep the height fit.
+function fsFit() {
+  const box = $("pages");
+  box.style.paddingLeft = box.style.paddingRight = "";
+  const maxH = Math.max(...S.doc.pages.map((p) => p.h)), maxW = Math.max(...S.doc.pages.map((p) => p.w));
+  let s = Math.min(Math.max(box.clientHeight / maxH, 0.4), 4);
+  if (DUO) return s;
+  const W = box.clientWidth, gap = 12, bar = $("fsbar"), list = $("list");
+  const left = bar && !bar.hidden ? bar.getBoundingClientRect().right + gap : 0;
+  const right = list && !list.classList.contains("hidden") ? list.getBoundingClientRect().width + gap : 0;
+  // list closed: as before 10a (the dimmed bar may float over a wide page's left edge, as it always did)
+  if (!right || (W - maxW * s) / 2 >= Math.max(left, right)) return s;
+  s = Math.min(s, Math.max((W - left - right) / maxW, 0.2));
+  box.style.paddingLeft = left + "px"; box.style.paddingRight = right + "px";
+  return s;
+}
+function refitFull() {
+  if (!S.fs || !S.doc || S.doc.type === "md") return;
+  const box = $("pages");
+  const cur = S.pageEls.findIndex((el) => el.offsetTop + el.offsetHeight > box.scrollTop + 10);
+  S.scale = fsFit();
+  applyScale();
+  if (cur >= 0) box.scrollTop = S.pageEls[cur].offsetTop;
+}
+// opening or closing the comment list in full screen fits the page again
+new MutationObserver(() => requestAnimationFrame(refitFull)).observe($("list"), { attributes: true, attributeFilter: ["class"] });
 // In the fit layout the page follows the window's height when the window is moved or resized.
 let refitTimer = null;
 window.addEventListener("resize", () => {
   if (!S.fs || !S.doc || S.doc.type === "md") return;  // Markdown: the text reflows by itself
   clearTimeout(refitTimer);
-  refitTimer = setTimeout(() => {
-    const box = $("pages"), maxH = Math.max(...S.doc.pages.map((p) => p.h));
-    const cur = S.pageEls.findIndex((el) => el.offsetTop + el.offsetHeight > box.scrollTop + 10);
-    S.scale = Math.min(Math.max(box.clientHeight / maxH, 0.4), 4);
-    applyScale();
-    if (cur >= 0) box.scrollTop = S.pageEls[cur].offsetTop;
-  }, 150);
+  refitTimer = setTimeout(refitFull, 150);
 });
 function pageStep(dir) {
   const box = $("pages"), tops = S.pageEls.map((el) => el.offsetTop);
@@ -887,24 +938,24 @@ function finishUI() {
     $("finishTitle").textContent = "Finishing…";
     $("finishMsg").textContent = `${n} comment${n > 1 ? "s are" : " is"} still being transcribed. This box moves on by itself when ${n > 1 ? "they are" : "it is"} done.`;
     list.innerHTML = ""; $("finishAll").hidden = $("finishSafe").hidden = true;
-    $("finishClose").textContent = "Close now (they finish in the background)";
+    $("finishClose").textContent = "Finish now (they finish in the background)";
     return;
   }
   const p = approveUI();  // safe mode's rewrites still waiting for approval (2026-10-29)
-  if (!f.length && !p.length) {  // nothing left: save, then close
+  if (!f.length && !p.length) {  // nothing left: save, then close the file
     $("finishTitle").textContent = "All comments are saved."; $("finishMsg").textContent = ""; list.innerHTML = "";
     $("finishAll").hidden = $("finishSafe").hidden = true;
     closeNow();
     return;
   }
   const many = (k) => `${k} comment${k > 1 ? "s" : ""}`;
-  $("finishTitle").textContent = "Before you close: " + [p.length ? `${many(p.length)} rewritten by safe mode, to approve` : "",
+  $("finishTitle").textContent = "Before you finish: " + [p.length ? `${many(p.length)} rewritten by safe mode, to approve` : "",
     f.length ? `${many(f.length)} that may not be courteous` : ""].filter(Boolean).join("; ");
   $("finishMsg").textContent = [p.length ? "Rewritten: check that each one still says what you meant, then approve it, or use what you said." : "",
     f.length ? "May not be courteous: rewrite each one politely, keep it as you said it, or show it in the document to edit it yourself." : ""].filter(Boolean).join(" ");
   $("finishAll").hidden = f.length < 2; $("finishAll").textContent = `Rewrite all ${f.length} politely`;
   $("finishSafe").hidden = !f.length || !!(S.doc.settings && S.doc.settings.safe) || S.doc.safe_available === false;
-  $("finishClose").textContent = "Close anyway";
+  $("finishClose").textContent = "Finish anyway";
   if (S.finishBusy) return;  // a rewrite is running: do not redraw under it
   list.innerHTML = "";
   for (const a of p) {
@@ -941,6 +992,9 @@ function finishUI() {
 async function closeNow() {
   S.finishing = false; S.closing = true;
   await save();
+  // Close file and Finish are one button since 2026-11-09c (Daniel: "yes"): the file closes, the window stays and
+  // offers the next file or Quit (closefile.js). Without closefile.js (a duo half) the window closes as before.
+  if (window.vrShowClosed) { $("finishBox").hidden = true; window.vrShowClosed(); return; }
   window.close();  // refused for an --app window, so the server asks the window to close (WM_CLOSE)
   try { await fetch("/api/close-window", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ title: document.title }) }); } catch { /* closing */ }
   setTimeout(() => { $("finishBox").hidden = false; $("finishTitle").textContent = "All comments are saved. You can close this window."; }, 1500);
@@ -972,13 +1026,14 @@ document.addEventListener("keydown", (ev) => {
   else if (!typing && isFull() && (ev.key === "PageDown" || ev.key === "PageUp" || ev.key === " ")) {
     pageStep(ev.key === "PageUp" || (ev.key === " " && ev.shiftKey) ? -1 : 1); ev.preventDefault();
   }
+  else if (S.popupId && !typing && !ev.altKey && !ev.metaKey && !ev.shiftKey && (ev.key === "z" || ev.key === "Z")) { backToReading(); ev.preventDefault(); }
   else if (ev.key === "Escape" && S.finishing) { $("finishBack").click(); ev.preventDefault(); }
   else if (ev.key === "Escape" && S.popupId) { closePopup(); ev.preventDefault(); }
   else if (ev.key === "Escape" && S.copyMode) { copyMode(false); ev.preventDefault(); }
   else if (ev.key === "Escape" && DUO && !$("list").classList.contains("hidden")) { duoList(false); ev.preventDefault(); }
   else if (ev.key === "Escape" && isFull() && !DUO) { exitFull(); ev.preventDefault(); }
   else if (ev.key === "0" && ev.ctrlKey) { zoom(fitScale() / S.scale); ev.preventDefault(); }
-  else if (ev.key === "Enter" && ev.ctrlKey && S.recFor) { stopDictation(); ev.preventDefault(); }
+  else if (ev.key === "Enter" && ev.ctrlKey && (S.recFor || S.popupId)) { if (S.popupId) backToReading(); else stopDictation(); ev.preventDefault(); }
   else if (ev.key === "s" && ev.ctrlKey) { save(); ev.preventDefault(); }
   else if ((ev.key === "+" || ev.key === "=") && ev.ctrlKey) { zoom(1.2); ev.preventDefault(); }
   else if (ev.key === "-" && ev.ctrlKey) { zoom(1 / 1.2); ev.preventDefault(); }

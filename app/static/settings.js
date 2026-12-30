@@ -8,15 +8,21 @@
 // comments have a way to delete comments, otherwise they become overwhelming"). Comments ticked Done are hidden
 // unless "Show done" is on; their numbers do not change. "Delete all…" asks once.
 window.showDone = () => { try { return localStorage.showDone === "1"; } catch { return false; } };
-window.listHead = function (all, redraw, deleteAll) {
+// "Save as .md" (Daniel, 2026-12-30): only the comments, in a file of their own. The video window passes no saveFile:
+// its comments are always in such a file.
+window.listHead = function (all, redraw, deleteAll, saveFile) {
   const done = all.filter((a) => a.done).length, n = all.length;
   const h = document.createElement("div");
   h.className = "listHead";
   h.innerHTML = `<label title="Comments ticked Done are hidden unless this is ticked"><input type="checkbox"> Show done (${done})</label>
-    <span class="spacer"></span><button class="danger" title="Delete every comment in this list">Delete all…</button>`;
-  const box = h.querySelector("input"), del = h.querySelector("button");
+    <span class="spacer"></span>
+    <button class="saveMd" title="Save only the comments, with the words they are about, as a separate Markdown file next to this document">Save as .md</button>
+    <button class="danger" title="Delete every comment in this list">Delete all…</button>`;
+  const box = h.querySelector("input"), del = h.querySelector(".danger"), sv = h.querySelector(".saveMd");
   box.checked = showDone(); box.disabled = !done && !box.checked;
   box.onchange = () => { try { localStorage.showDone = box.checked ? "1" : "0"; } catch { /* private window */ } redraw(); };
+  sv.hidden = !saveFile;
+  sv.onclick = () => { sv.blur(); saveFile(); };
   del.onclick = (ev) => {
     ev.stopPropagation(); del.blur();
     if (confirm(`Delete all ${n} comment${n > 1 ? "s" : ""}${done ? `, including the ${done} ticked Done` : ""}? This cannot be undone.`)) deleteAll();
@@ -78,14 +84,15 @@ window.approvalBox = function (box, a, after) {  // fills `box` for comment a; a
   const header = document.querySelector("header"), help = el("helpBtn");
   // One top bar (Daniel, 2026-10-21 "cluttered", and again 2026-10-27 "I have three bars, I wanted just one"):
   // every choice lives in the gear panel, including safe mode and the video speed (the Advanced row is gone).
-  const gear = Object.assign(document.createElement("button"), { id: "settingsBtn", className: "iconBtn", textContent: "⚙", title: "Settings" });
+  const gear = Object.assign(document.createElement("button"), { id: "settingsBtn", textContent: "⚙ Settings", title: "Settings: languages, microphone, safe mode, initials, reading voice, saving" });
   const logo = document.createElement("a");
   logo.id = "labLink"; logo.href = "https://attinger-consulting.com"; logo.target = "_blank"; logo.rel = "noopener";
   logo.title = "Attinger Consulting (opens in your browser)";
   logo.innerHTML = '<img src="/static/attinger-consulting.png" alt="Attinger Consulting">';
   header.insertBefore(gear, help);
   header.appendChild(logo);
-  for (const id of ["helpBtn", "searchBtn"]) if (el(id)) el(id).classList.add("iconBtn");
+  // 2026-11-09c (Daniel: "the wheel is a bit small and squeezed ... it should be more apparent"; "I am wary of icons,
+  // people should not need a glossary to use an app"): ⚙ Settings and ? Help in words, no icon-only buttons.
 
   // The 🎤 on the top bar (2026-10-27, replacing "🎤 speech: local, idle"): grey while not listening, red
   // "Listening" while it records. What the speech engine is doing goes in the tooltip; ⏳ counts the queue.
@@ -138,8 +145,8 @@ window.approvalBox = function (box, a, after) {  // fills `box` for comment a; a
   if (fsbar) {
     const fsAuto = el("fsAutoDictate");
     if (fsAuto) fsAuto.closest("label").hidden = true;
-    const fsGear = Object.assign(document.createElement("button"), { id: "fsSettingsBtn", className: "iconBtn", textContent: "⚙", title: "Settings" });
-    fsbar.insertBefore(fsGear, el("fsList"));
+    const fsGear = Object.assign(document.createElement("button"), { id: "fsSettingsBtn", textContent: "⚙ Settings", title: "Settings" });
+    fsbar.insertBefore(fsGear, el("fsHelp"));
     fsGear.onclick = () => gear.onclick();
   }
 
@@ -217,6 +224,10 @@ window.approvalBox = function (box, a, after) {  // fills `box` for comment a; a
           choose it in ⚙, in the PDF itself (for Zotero). Any PDF reader shows the comments.</li>
         <li><b>Video:</b> next to the video, in <i>name</i>_review.md, plain text you can read, print or send. The
           video is never changed. Open the video in Voice Review again to go on with the same comments.</li>
+        <li><b>Only the comments, as a separate file:</b> for a PDF or a Markdown file, click <b>Save as .md</b> at the top
+          of the comment list. It writes <i>name</i>_comments.md next to the document: each comment with its number, its
+          page and the words it is about. It holds the comments as they are at that moment: click again after
+          changing them. If you edited that file yourself, it is kept, and the new one gets a number.</li>
         <li>Saving is automatic. The ✓ on the top bar means everything is saved; point at it to see the file.</li></ul></details>
       <details><summary>How do I finish a review?</summary><ul>
         <li>Click <b>✓ Finish</b> at the top. It waits until every comment you spoke is transcribed, then lists any
@@ -224,7 +235,10 @@ window.approvalBox = function (box, a, after) {  // fills `box` for comment a; a
           "Rewrite all politely" does them all at once. When nothing is left, it saves and closes the window.</li>
         <li>If you close the window with its ✕ instead while something is unfinished, the browser asks "Leave site?".
           Choose Cancel: the same Finish box is waiting. Comments still being transcribed are never lost: they are
-          finished and saved even after the window is closed, and a notification tells you when.</li></ul></details>
+          finished and saved even after the window is closed, and a notification tells you when.</li>
+        <li>The courtesy check, and safe mode's rewriting, go on in the background too. The last notification says how
+          many comments were marked ⚠ (written as you said them) or rewritten and waiting for your approval: reopen
+          the file in Voice Review to decide.</li></ul></details>
       <details><summary>How can I work with other people when I use Voice Review?</summary><ul>
         <li><b>What to send:</b> for a PDF, send <i>name</i>_review.pdf. It is an ordinary PDF with standard comments,
           which any PDF reader shows. For a video, send <i>name</i>_review.md.</li>
@@ -250,14 +264,16 @@ window.approvalBox = function (box, a, after) {  // fills `box` for comment a; a
       <details><summary>What are the keyboard shortcuts?</summary>
         <p><b>PDF</b></p><ul>
         <li><b>Shift + drag</b>: mark a region (orange box). <b>Ctrl + drag</b>: copy text, as plain text.</li>
-        <li><b>Ctrl + Enter</b>: stop dictating. <b>Esc</b>: close the comment box, the search or full screen.</li>
+        <li><b>Z</b> (when you are not typing in it), <b>Ctrl + Enter</b> or <b>Esc</b>: stop dictating and close the comment box,
+          back to reading; Z and Ctrl + Enter also keep full screen. <b>Esc</b> also closes the search or full screen.</li>
         <li><b>F</b>: full screen on or off. In full screen, <b>Page Down / Page Up</b> or <b>Space / Shift + Space</b>: next or previous page.</li>
         <li><b>Ctrl + F</b>: search. <b>Enter</b> or <b>F3</b>: next match; <b>Shift + Enter</b>: previous.</li>
         <li><b>Ctrl + plus / Ctrl + minus</b> (or Ctrl + mouse wheel): zoom. <b>Ctrl + 0</b>: fit the page.</li>
         <li><b>Ctrl + S</b>: save now (it also saves by itself).</li></ul>
         <p><b>Video</b></p><ul>
         <li><b>Space</b> (or <b>K</b>): pause, which starts listening, or play. <b>← / →</b>: 5 seconds back or forward.</li>
-        <li><b>[</b> / <b>]</b>: slower or faster. <b>Ctrl + Enter</b>: stop listening. <b>Ctrl + S</b>: save now.</li></ul></details>
+        <li><b>[</b> / <b>]</b>: slower or faster. <b>Ctrl + Enter</b>: stop listening. <b>Z</b>: stop listening and play on.
+          <b>Ctrl + S</b>: save now.</li></ul></details>
       <details><summary>How can I send feedback?</summary><ul>
         <li>Feedback is welcome, whether a problem, an idea or a language that works badly. Open an issue on
           <a href="https://github.com/Attinger-D/voice-review/issues" target="_blank" rel="noopener">GitHub</a>, or
@@ -310,7 +326,9 @@ window.approvalBox = function (box, a, after) {  // fills `box` for comment a; a
         computer still checks each one, and a comment that may not be courteous, or breaks a rule below, is marked ⚠
         for you to decide. On: such a comment is rewritten at once, as little as possible, with every technical point
         and number kept: "This paragraph makes no sense at all" becomes "The meaning of this paragraph is difficult to
-        understand. Could you do another pass?" Applies to what you say from now on. Nothing leaves this computer.</div>
+        understand. Could you do another pass?" Applies to what you say from now on. Nothing leaves this computer.
+        Closing the window does not stop the check or the rewriting: they finish in the background, and a notification
+        says what to look at.</div>
         <div id="safeMissing" class="warn" hidden>Safe mode needs its model, which is not installed: run Install.bat once while online.</div></div>
       <div class="setRow" id="safeRules"><b>Rules and tone</b> <span class="note">Ticked lines apply. Add your own, or
         your organization's, with +: a rule, such as "No remarks about nationality", or a tone, such as "Be overly

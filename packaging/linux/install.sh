@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (C) 2026 Daniel Attinger
 #
-# Voice Review on Linux (also macOS, untested): install from this source folder (2026-10-22).
+# Voice Review on Linux and macOS: install from this source folder (2026-10-22).
 #
 #   bash packaging/linux/install.sh [options]
 #

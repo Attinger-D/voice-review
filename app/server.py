@@ -23,6 +23,7 @@ import gc
 import hashlib
 import json
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -30,6 +31,7 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.request
 import uuid
 import webbrowser
 from pathlib import Path
@@ -39,6 +41,7 @@ ROOT = HERE.parent
 sys.path.insert(0, str(HERE))  # the portable install's embedded Python does not add the script's folder
 from safe_mode import LANGUAGES, Polisher, data_dir  # noqa: E402  (no heavy imports: llama.cpp loads on first use)
 import md_review  # noqa: E402
+import reader  # noqa: E402  (read aloud, 2026-11-08: uses the Article Reader's voice and summarize.py)
 
 # config.json beside the app (older installs, Linux), then the user's own, which wins: since 2026-11-03 the
 # app can live in Program Files, where the installer cannot write (Daniel: "a default in Program Files").
@@ -61,14 +64,24 @@ def setting(key, default):
     return os.environ.get("PDF_REVIEW_" + key.upper()) or CONFIG.get(key) or default
 
 
-import fitz  # PyMuPDF  # noqa: E402
+# The PDF engine (2026-11-18): pdf_free.py (pypdfium2 + pypdf, permissive licences) unless config.json says
+# "pdf_engine": "pymupdf" (pdf_mupdf.py, the code used until 2026-11-11b; AGPL, not shipped once PyMuPDF leaves
+# the build). Both offer the same functions; nothing else in the app names a PDF library.
+if setting("pdf_engine", "free") == "pymupdf":
+    try:
+        import pdf_mupdf as PDF  # noqa: E402
+    except ImportError:
+        print("pdf_engine pymupdf asked for, but PyMuPDF is not installed: using the free engine", flush=True)
+        import pdf_free as PDF  # noqa: E402
+else:
+    import pdf_free as PDF  # noqa: E402
 from flask import Flask, Response, jsonify, request, send_file, send_from_directory  # noqa: E402
 from werkzeug.serving import make_server  # noqa: E402
 
 STATIC = HERE / "static"
 # Shown in the window (top bar tooltip, ? and gear panels) and the log, so an old install can be told
 # apart at a glance (2026-10-21: a second computer ran the old version without anyone being able to tell).
-VERSION = "2026-11-03c"
+VERSION = "2026-12-30c"
 AUTHOR = setting("author", os.environ.get("USERNAME") or os.environ.get("USER") or "Reviewer")
 # large-v3-turbo since 2026-10-21: Daniel dictated in French and distil-large-v3, English only, wrote English.
 # Measured that day, same clip, CPU, 4 threads: turbo told the language = distil's speed (8.5 s vs 8.4 s)
@@ -99,6 +112,10 @@ DEFAULTS = {"safe": False, "keep": False, "save_to": "copy",
             # browser, whose memory is per port, so it was on in one window and off in the next (Daniel, 2026-10-28).
             "auto_dictate": True,
             "listen_on_pause": True,  # the video window's equivalent
+            # Read aloud (Daniel, 2026-11-08): Emma's speed, the length (100 = word for word) and how it is shortened
+            "read_speed": 1.0, "read_len": 100, "read_method": "abridge",
+            # the voice: "auto" = by the language of what is read (Emma for English, Odile (ff_heart) for French; 2026-11-08b-e)
+            "read_voice": "auto",
             "rules": DEFAULT_RULES}
 
 
@@ -128,6 +145,13 @@ def store_settings(new):
     cur["mic"] = str(cur.get("mic") or "")[:200]
     cur["note"] = bool(cur.get("note"))
     cur["auto_dictate"], cur["listen_on_pause"] = bool(cur["auto_dictate"]), bool(cur["listen_on_pause"])
+    try:
+        cur["read_speed"] = round(min(2.0, max(0.5, float(cur.get("read_speed") or 1.0))), 2)
+        cur["read_len"] = int(min(100, max(5, float(cur.get("read_len") or 100))))
+    except (TypeError, ValueError):
+        cur["read_speed"], cur["read_len"] = 1.0, 100
+    cur["read_method"] = "rewrite" if cur.get("read_method") == "rewrite" else "abridge"
+    cur["read_voice"] = cur["read_voice"] if cur.get("read_voice") in reader.VOICES else "auto"
     rules = cur.get("rules") if isinstance(cur.get("rules"), list) else DEFAULT_RULES
     cur["rules"] = [{"text": str(r.get("text", ""))[:200], "on": bool(r.get("on")), **({"own": True} if r.get("own") else {})}
                     for r in rules[:30] if isinstance(r, dict)]
@@ -172,11 +196,10 @@ elif sys.platform != "win32":  # Linux: the same Chromium browsers by command na
 IDLE_EXIT_S = 300    # no heartbeat for this long -> window is gone, exit
 MIN_CLIP_BYTES = 1500  # as MIN_BLOB in the windows: shorter is a click with nothing said
 BYE_EXIT_S = 10      # window closed -> exit unless it pings again (reload)
+HANDOVER_WAIT_S = 150  # a session whose file changed waits this long for its last clips before handing over
 WINDOW_WAIT_S = 15   # no page request this long after opening the window -> open an isolated one
 UNLOAD_AFTER_S = 120  # free the speech model's memory after this long with nothing queued
 
-KINDS = (fitz.PDF_ANNOT_HIGHLIGHT, fitz.PDF_ANNOT_SQUARE)
-AREA_COLOR = (0.93, 0.35, 0.10)
 
 
 def log(*a):
@@ -314,47 +337,12 @@ NOTE_TEXT = ("These comments were dictated with Voice Review, a productivity app
              "more likely the machine's mistake than the reviewer's. If a comment seems odd, please ask the reviewer.")
 
 
-def write_annots(src_bytes, annots, out: Path, pending=(), source=None):
-    """Write annots onto a fresh copy of the source and atomically replace `out`. Comments whose clip is
-    still queued (`pending`) carry PENDING_NOTE in the file. `source`: the original's fingerprint, kept in the
-    copy so that a rebuilt original is recognised when it is opened again (see new_version)."""
-    doc = fitz.open("pdf", src_bytes)
-    if source:
-        set_source_mark(doc, source)
-    st = load_settings()
-    sig = st["initials"]
-    # Replies written in Acrobat or Foxit to a comment (Daniel, 2026-10-28: "that person may edit comments, suppress
-    # some, add some and send the PDF back"). Every comment is rewritten below with a new number, and MuPDF deletes
-    # a comment's replies with it: unhook them first, hook them to the new number after, drop those whose comment
-    # is gone. Everything else someone added (sticky notes, strike-outs, drawings) is left as it was.
-    replies = {}  # reply xref: id of its comment
-    for page in doc:
-        ids = {a.xref: a.info.get("id") or f"p{page.number}x{a.xref}" for a in page.annots(types=KINDS)}
-        for a in page.annots():
-            irt = doc.xref_get_key(a.xref, "IRT")
-            if irt[0] == "xref" and int(irt[1].split()[0]) in ids:
-                if doc.xref_get_key(a.xref, "State")[0] == "null":  # a state ("Completed") is rewritten from "done"
-                    replies[a.xref] = ids[int(irt[1].split()[0])]
-                doc.xref_set_key(a.xref, "IRT", "null")
-    for page in doc:
-        for a in list(page.annots(types=KINDS)):
-            page.delete_annot(a)
-        for a in list(page.annots(types=(fitz.PDF_ANNOT_TEXT,))):  # our note and Done replies, from an earlier save,
-            # and every state reply ("Completed" set in Acrobat): a comment ticked there was read in as done
-            if (a.info.get("id") == NOTE_ID or (a.info.get("id") or "").startswith(DONE_ID)
-                    or doc.xref_get_key(a.xref, "State")[0] != "null"):
-                page.delete_annot(a)
-    new = {}  # comment id: its new xref
-    for a in sorted(annots, key=lambda a: (a["page"], a["rects"][0][1], a["rects"][0][0])):
-        page = doc[a["page"]]
-        if a["kind"] == "text":
-            an = page.add_highlight_annot([fitz.Rect(r).quad for r in a["rects"]])
-        else:
-            an = page.add_rect_annot(fitz.Rect(a["rects"][0]))
-            an.set_colors(stroke=AREA_COLOR)
-            an.set_border(width=1.5)
-        if a.get("color"):  # someone else's comment keeps its colour
-            an.set_colors(stroke=a["color"])
+def prepare(annots, pending=()):
+    """The window's comments as the engine writes them: signed with the initials, PENDING_NOTE on a comment whose
+    clip is still queued, our marks in the Subject."""
+    sig = load_settings()["initials"]
+    out = []
+    for a in annots:
         # Comments read from the file keep their author; new ones are signed with the initials in Settings.
         who = a.get("author") or sig
         content = strip_pending(a.get("comment", ""))
@@ -365,75 +353,160 @@ def write_annots(src_bytes, annots, out: Path, pending=(), source=None):
         # someone else's comment keeps its own subject: it was not made with Voice Review
         subject = "; ".join(s for s in (a.get("subject", SUBJECT), "check" if a.get("flag") else "",
                                         "done" if a.get("done") else "") if s)
-        an.set_info(content=content, title=who or AUTHOR, subject=subject)
-        an.update()
-        doc.xref_set_key(an.xref, "NM", fitz.get_pdf_str(a["id"]))  # stable id, so queued clips find it
-        new[a["id"]] = an.xref
-        if a.get("done"):
-            r = page.add_text_annot(an.rect.tl, "Done", icon="Note")
-            r.set_info(title=who or AUTHOR, subject=SUBJECT)
-            r.update()
-            for k, v in (("IRT", f"{an.xref} 0 R"), ("StateModel", "(Review)"), ("State", "(Completed)"),
-                         ("F", "30"), ("NM", fitz.get_pdf_str(DONE_ID + a["id"]))):  # F 30: hidden, as Acrobat's own
-                doc.xref_set_key(r.xref, k, v)
-    for page in doc:
-        for a in list(page.annots()):
-            if a.xref in replies:
-                if replies[a.xref] in new:
-                    doc.xref_set_key(a.xref, "IRT", f"{new[replies[a.xref]]} 0 R")
-                else:
-                    page.delete_annot(a)  # its comment was deleted
-    if st["note"] and annots:  # a sticky note in the top-right corner of the first page: read before any comment
-        first = doc[0]
-        an = first.add_text_annot(fitz.Point(first.rect.width - 28, 14), NOTE_TEXT, icon="Note")
-        an.set_info(title="Voice Review", subject=SUBJECT)
-        an.update()
-        doc.xref_set_key(an.xref, "NM", fitz.get_pdf_str(NOTE_ID))
+        out.append({"id": a["id"], "page": a["page"], "kind": a["kind"], "rects": a["rects"], "content": content,
+                    "title": who or AUTHOR, "subject": subject, "color": a.get("color"), "done": bool(a.get("done"))})
+    return out
+
+
+def _same_text(a, b):
+    return " ".join((a or "").split()) == " ".join((b or "").split())
+
+
+def written_differences(data, prepared, engine=None):
+    """What a written file says differently from what was meant to be written ([] = nothing). Read back by the
+    engine that wrote it, or by `engine` (the cross-check)."""
+    engine = engine or PDF
+    with engine.Doc(data) as d:
+        got = {r["id"]: r for r in d.annots_raw()}
+    want = {a["id"]: a for a in prepared}
+    diffs = [f"missing {i}" for i in want if i not in got] + [f"unexpected {i}" for i in got if i not in want]
+    for i, a in want.items():
+        r = got.get(i)
+        if r is None:
+            continue
+        for k in ("page", "kind", "title", "subject"):
+            if (r[k] or "") != (a[k] or ""):
+                diffs.append(f"{i}: {k}")
+        if bool(r["done"]) != bool(a["done"]):
+            diffs.append(f"{i}: done")
+        if not _same_text(r["content"], a["content"]):
+            diffs.append(f"{i}: content")
+        if engine is not PDF and r.get("rot"):
+            continue  # PyMuPDF places comments on turned pages its own way (see pdf_free._legacy)
+        if len(r["rects"]) != len(a["rects"]) or any(abs(x - y) > 0.5 for p, q in zip(r["rects"], a["rects"])
+                                                     for x, y in zip(p, q)):
+            diffs.append(f"{i}: rects")
+    return diffs
+
+
+# Each review file as it was before this session's first save, privately in the data folder (2026-11-18: the
+# first weeks of the new PDF engine; a save that damaged a review is the one risk that costs work). The newest 40.
+BACKUPS = QUEUE.parent / "backups"
+_backed_up = set()
+
+
+def backup_once(out: Path):
+    if out in _backed_up or not out.exists():
+        return
+    _backed_up.add(out)
+    try:
+        BACKUPS.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(out, BACKUPS / f"{out.stem}-{time.strftime('%Y%m%d-%H%M%S')}{out.suffix}")
+        for old in sorted(BACKUPS.glob("*.pdf"), key=lambda f: f.stat().st_mtime)[:-40]:
+            old.unlink(missing_ok=True)
+    except OSError as e:
+        log("backup of", out.name, "failed:", e)
+
+
+ENGINE_LOG = QUEUE.parent / "engine-check.log"
+
+
+def engine_check(what, name, fn):
+    """While PyMuPDF is still installed on this computer, the old engine reads what the new one read or wrote, in
+    the background, and any disagreement goes to ENGINE_LOG (comment ids and field names only, never the text).
+    This is the test on real files the proof of concept lacked. Off with config "engine_check": false."""
+    if PDF.NAME != "free" or CONFIG.get("engine_check") is False:
+        return
+
+    def run():
+        try:
+            import pdf_mupdf
+        except ImportError:
+            return
+        try:
+            diffs = fn(pdf_mupdf)
+        except Exception as e:  # noqa: BLE001
+            diffs = [f"check failed: {type(e).__name__}: {e}"]
+        verdict = "same" if not diffs else f"{len(diffs)} differences: {'; '.join(diffs[:20])}"
+        line = f"{time.strftime('%Y-%m-%d %H:%M:%S')} {what} {name}: {verdict}"
+        if diffs:
+            log("engine check:", line)
+        try:
+            with open(ENGINE_LOG, "a", encoding="utf-8") as f:
+                f.write(line + "\n")
+        except OSError:
+            pass
+    threading.Thread(target=run, daemon=True).start()
+
+
+def compare_reads(mine, theirs):
+    """Differences between two engines' readings of the same file, by comment id and field."""
+    a, b = {x["id"]: x for x in mine}, {x["id"]: x for x in theirs}
+    diffs = [f"only new {i}" for i in a if i not in b] + [f"only old {i}" for i in b if i not in a]
+    for i in a:
+        if i not in b:
+            continue
+        for k in ("page", "kind", "comment", "author", "signed", "flag", "done", "subject", "color"):
+            x, y = a[i].get(k), b[i].get(k)
+            if k == "color" and x and y:
+                if len(x) != len(y) or any(abs(p - q) > 0.01 for p, q in zip(x, y)):
+                    diffs.append(f"{i}: color")
+            elif (x or None) != (y or None) and not (k == "comment" and _same_text(x, y)):
+                diffs.append(f"{i}: {k}")
+        if a[i].get("rot") or b[i].get("rot"):
+            continue  # turned page: PyMuPDF's positions there are its own (see pdf_free._legacy)
+        ra, rb = a[i]["rects"], b[i]["rects"]
+        if len(ra) != len(rb) or any(abs(p - q) > 1.0 for r, s in zip(ra, rb) for p, q in zip(r, s)):
+            diffs.append(f"{i}: rects")
+        if not _same_text(a[i].get("text"), b[i].get("text")):
+            diffs.append(f"{i}: words under it")
+    return diffs
+
+
+def write_annots(src_bytes, annots, out: Path, pending=(), source=None):
+    """Write annots onto a fresh copy of the source and atomically replace `out`. Comments whose clip is
+    still queued (`pending`) carry PENDING_NOTE in the file. `source`: the original's fingerprint, kept in the
+    copy so that a rebuilt original is recognised when it is opened again (see new_version).
+    The written file is read back before it replaces `out`; if it does not say what was meant, `out` is left
+    as it was and the save fails (the window keeps the comments and saves again)."""
+    prepared = prepare(annots, pending)
+    data = PDF.write(src_bytes, prepared, NOTE_TEXT if load_settings()["note"] else None, source)
+    diffs = written_differences(data, prepared)
+    if diffs:
+        log("save refused, the written file read back differently:", "; ".join(diffs[:20]))
+        raise SaveError(f"{out.name} was not saved: the check after writing found a difference. "
+                        "Nothing is lost; the previous file is kept.")
+    backup_once(out)
     tmp = out.with_name(out.name + ".tmp")
-    doc.save(tmp, garbage=1, deflate=True)
-    doc.close()
+    tmp.write_bytes(data)
     replace_retry(tmp, out)
+    engine_check("save", out.name, lambda old: written_differences(data, prepared, old))
 
 
 def read_annots(doc):
+    """The window's comments from a PDF.Doc."""
     out = []
-    for page in doc:
-        words = None
-        states = {}  # xref of a comment: its latest Review state ("Completed" = ticked Done, here or in Acrobat)
-        for t in page.annots(types=(fitz.PDF_ANNOT_TEXT,)):
-            irt, state = doc.xref_get_key(t.xref, "IRT"), doc.xref_get_key(t.xref, "State")
-            if irt[0] == "xref" and state[0] != "null":  # a plain reply has no State ("null")
-                states[int(irt[1].split()[0])] = state[1].strip("()")
-        for a in page.annots(types=KINDS):
-            if a.type[0] == fitz.PDF_ANNOT_HIGHLIGHT:
-                v = a.vertices or []
-                rects = [list(fitz.Quad(v[i:i + 4]).rect) for i in range(0, len(v) - 3, 4)] or [list(a.rect)]
-                kind = "text"
-            else:
-                rects, kind = [list(a.rect)], "area"
-            rects = [[round(c, 2) for c in r] for r in rects]
-            words = words if words is not None else page.get_text("words")
-            rs = [fitz.Rect(r) for r in rects]
-            text = " ".join(w[4] for w in words
-                            if any(r.contains(fitz.Point((w[0] + w[2]) / 2, (w[1] + w[3]) / 2)) for r in rs))
-            title, content = a.info.get("title", ""), strip_pending(a.info.get("content", ""))
-            sgn = bool(title) and content.endswith(f" ({title})")
-            item = {"id": a.info.get("id") or f"p{page.number}x{a.xref}", "page": page.number, "kind": kind,
-                    "rects": rects, "text": text, "comment": unsigned(content, title)}
-            if sgn or (title and title != AUTHOR):  # someone's signed or named comment keeps its author
-                item.update(author=title, signed=sgn)
-            # our marks are whole parts of the Subject: "...; check" (flagged "may not be courteous", not yet
-            # decided) and "...; done" (ticked Done), so a subject such as "Abandoned" is not read as done
-            parts = (a.info.get("subject") or "").split("; ")
-            if "check" in parts:
-                item["flag"] = True
-            if "done" in parts or states.get(a.xref) in DONE_STATES:
-                item["done"] = True
-            if not parts[0].startswith(SUBJECT):  # not made with Voice Review: keep its subject and colour
-                item["subject"] = "; ".join(p for p in parts if p not in ("check", "done"))
-                if a.colors.get("stroke"):
-                    item["color"] = [round(c, 3) for c in a.colors["stroke"]]
-            out.append(item)
+    for r in doc.annots_raw():
+        title, content = r["title"], strip_pending(r["content"])
+        sgn = bool(title) and content.endswith(f" ({title})")
+        item = {"id": r["id"], "page": r["page"], "kind": r["kind"], "rects": r["rects"], "text": r["text"],
+                "comment": unsigned(content, title)}
+        if r.get("rot"):
+            item["rot"] = r["rot"]
+        if sgn or (title and title != AUTHOR):  # someone's signed or named comment keeps its author
+            item.update(author=title, signed=sgn)
+        # our marks are whole parts of the Subject: "...; check" (flagged "may not be courteous", not yet
+        # decided) and "...; done" (ticked Done), so a subject such as "Abandoned" is not read as done
+        parts = (r["subject"] or "").split("; ")
+        if "check" in parts:
+            item["flag"] = True
+        if "done" in parts or r["done"]:
+            item["done"] = True
+        if not parts[0].startswith(SUBJECT):  # not made with Voice Review: keep its subject and colour
+            item["subject"] = "; ".join(p for p in parts if p not in ("check", "done"))
+            if r["color"]:
+                item["color"] = r["color"]
+        out.append(item)
     return out
 
 
@@ -540,34 +613,6 @@ class Comments:
 SOURCE_KEY = "VoiceReviewSource"
 
 
-# 2026-11-02: pdfTeX (and most writers) keep the Info dictionary as its own object (/Info 12 0 R). MuPDF refuses
-# to set "Info/Key" through that reference ("path to ... has indirects"), so every save of a LaTeX PDF failed from
-# 30a on and Daniel's review of the keys paper lived only in memory. Write and read the key on the object itself.
-def _info_xref(doc, create=False):
-    kind, val = doc.xref_get_key(-1, "Info")
-    if kind == "xref":
-        return int(val.split()[0])
-    if kind == "dict" or not create:
-        return 0
-    x = doc.get_new_xref()
-    doc.update_object(x, "<<>>")
-    doc.xref_set_key(-1, "Info", f"{x} 0 R")
-    return x
-
-
-def set_source_mark(doc, source):
-    x = _info_xref(doc, create=True)
-    if x:
-        doc.xref_set_key(x, SOURCE_KEY, fitz.get_pdf_str(source))
-    else:
-        doc.xref_set_key(-1, "Info/" + SOURCE_KEY, fitz.get_pdf_str(source))
-
-
-def get_source_mark(doc):
-    x = _info_xref(doc)
-    return doc.xref_get_key(x, SOURCE_KEY) if x else doc.xref_get_key(-1, "Info/" + SOURCE_KEY)
-
-
 def fingerprint(path: Path, data: bytes = None):
     """sha256 of a document; of a video, its size and the sha256 of its first and last 4 MB (cheap, and a
     re-rendered video differs in both)."""
@@ -581,14 +626,6 @@ def fingerprint(path: Path, data: bytes = None):
             f.seek(-(4 << 20), os.SEEK_END)
             h.update(f.read())
     return h.hexdigest()
-
-
-def same_pages(a: "fitz.Document", b: "fitz.Document"):
-    """For a review copy made before 2026-10-30, which has no fingerprint: the same pages, sizes and words.
-    Comments change none of these (they are annotations, not page content)."""
-    if len(a) != len(b):
-        return False
-    return all(pa.rect == pb.rect and pa.get_text() == pb.get_text() for pa, pb in zip(a, b))
 
 
 def set_aside(old: Path, also=()):
@@ -649,23 +686,28 @@ class Review(Comments):
         self.source = fingerprint(src, original)
         base = src
         if self.out != src and self.out.exists():
-            old = fitz.open("pdf", self.out.read_bytes())
-            mark = get_source_mark(old)
-            if mark[0] == "string":
-                same = mark[1] == self.source
-            else:
-                with fitz.open("pdf", original) as now:
-                    same = same_pages(now, old)
-            old.close()
+            with PDF.Doc(self.out.read_bytes()) as old:
+                mark = old.source_mark()
+                if mark is not None:
+                    same = mark == self.source
+                else:
+                    with PDF.Doc(original) as now:
+                        same = now.same_pages(old)
             if same:
                 base = self.out
                 log(f"continuing the review already in {base.name}")
             else:
                 self.notice = new_version_notice("PDF", set_aside(self.out)[0])
         self.src_bytes = original if base == src else base.read_bytes()
-        self.doc = fitz.open("pdf", self.src_bytes)
+        self.doc = PDF.Doc(self.src_bytes)
         self.words_cache = {}
         self.annots = read_annots(self.doc)
+        data, mine = self.src_bytes, json.loads(json.dumps(self.annots))
+
+        def both(old):
+            with old.Doc(data) as d:
+                return compare_reads(mine, read_annots(d))
+        engine_check("open", base.name, both)
 
     def set_target(self, save_to):
         """"same" (Daniel, 2026-10-21, for Zotero): comments go into the PDF itself, else into a copy.
@@ -675,23 +717,18 @@ class Review(Comments):
 
     def info(self):
         with self.lock:
-            pages =[{"w": round(p.rect.width, 2), "h": round(p.rect.height, 2), "label": p.get_label() or ""}
-                     for p in self.doc]
+            pages = self.doc.pages_info()
             return {"type": "pdf", "name": self.src.name, "src": str(self.src), "out": str(self.out),
                     "pages": pages, "annots": self.annots, "seq": self.seq(), "notice": self.notice}
 
     def render(self, n, zoom):
         with self.lock:
-            r = self.doc[n].rect  # cap the image at ~48 Mpx so a poster-size page can't exhaust memory
-            zoom = min(zoom, (48e6 / max(r.width * r.height, 1)) ** 0.5)
-            pix = self.doc[n].get_pixmap(matrix=fitz.Matrix(zoom, zoom), annots=False)
-            return pix.tobytes("png")
+            return self.doc.render_png(n, zoom)  # capped at ~48 Mpx so a poster-size page can't exhaust memory
 
     def words(self, n):
         with self.lock:
             if n not in self.words_cache:
-                self.words_cache[n] = [[round(w[0], 2), round(w[1], 2), round(w[2], 2), round(w[3], 2),
-                                        w[4], w[5], w[6]] for w in self.doc[n].get_text("words")]
+                self.words_cache[n] = self.doc.words(n)
             return self.words_cache[n]
 
     def _write(self):
@@ -837,6 +874,75 @@ class MdReview(Comments):
         write_md_review(self.clean, self.annots, self.out, set(self.pending_ids()))
 
 
+# Only the comments, as a separate file (Daniel, 2026-12-30: "a file with just the comments (rather than the comments
+# in the pdf)"). Written when he clicks "Save as .md" at the top of the comment list, for a PDF or a Markdown file; a
+# video already has its <name>_review.md. The last line is hidden in Markdown viewers and carries a fingerprint of the
+# text above it: a file of this name that the app did not write, or that was edited since, is never overwritten.
+EXPORT_MARK = re.compile(r"<!--voice-review-comments ([0-9a-f]{16})-->\s*\Z")
+
+
+def comments_file_text(review, annots):
+    """`annots` in the order of the window's list, so that the numbers are the same."""
+    st = load_settings()
+    sig, pending = st["initials"], set(review.pending_ids())
+    done = sum(1 for a in annots if a.get("done"))
+    # the file name only, as in a video's .md: this file is sent to other people
+    out = [f"# Comments on {review.src.name}", ""]
+    if st["note"] and annots:
+        out += [f"*{NOTE_TEXT}*", ""]
+    out += [f"{len(annots)} comment{'' if len(annots) == 1 else 's'}" + (f", {done} of them done." if done else "."), ""]
+    pages = review.doc.pages_info() if review.kind == "pdf" else []
+    for n, a in enumerate(annots, 1):
+        if review.kind == "md":
+            before = review.clean[:a["start"]]
+            heads = re.findall(r"^#{1,6}[ \t]+(.+)$", before, re.M)
+            where = f"line {before.count(chr(10)) + 1}" + (f", {heads[-1].strip()}" if heads else "")
+        else:
+            label = pages[a["page"]]["label"]
+            where = f"page {a['page'] + 1}" + (f" (printed page {label})" if label and label != str(a["page"] + 1) else "")
+        quote = " ".join((a.get("text") or "").split()) or ("[figure / region]" if a["kind"] == "area" else "")
+        body = strip_pending(a.get("comment", ""))
+        # The reviewer's own initials stay out: a journal review is anonymous, and this is the file for it (a tester,
+        # 2026-12-30: "a list of my comments but not the pdf since I can't send that to a journal").
+        if body and a.get("author") and a["author"] != sig:
+            body = signed(body, a["author"])
+        if a["id"] in pending:
+            body = (body + "\n" + PENDING_NOTE).strip()
+        out += [f"## {n}. {where}" + (" (done)" if a.get("done") else ""), ""]
+        out += [f"> {quote}", ""] if quote else []
+        out += [body or "(no comment)", ""]
+    return "\n".join(out)
+
+
+def write_comments_file(review, annots):
+    """Writes <name>_comments.md beside the document (or -2, -3... see EXPORT_MARK) and returns its path."""
+    text = comments_file_text(review, annots)
+
+    def digest(s):
+        return hashlib.sha256(s.encode("utf-8")).hexdigest()[:16]
+
+    def ours(f):
+        try:
+            old = f.read_text(encoding="utf-8")
+        except UnicodeDecodeError:
+            return False
+        m = EXPORT_MARK.search(old)
+        return bool(m) and digest(old[:m.start()]) == m.group(1)
+
+    stem, k = re.sub(r"_review$", "", review.src.stem) + "_comments", 1
+    out = review.src.with_name(stem + ".md")
+    while out.exists() and not ours(out):
+        k += 1
+        out = review.src.with_name(f"{stem}-{k}.md")
+    tmp = out.with_name(out.name + ".tmp")
+    tmp.write_text(text + f"<!--voice-review-comments {digest(text)}-->\n", encoding="utf-8", newline="\n")
+    try:
+        replace_retry(tmp, out)
+    except SaveError:
+        raise SaveError(f"{out.name} is open in another program. Close it there, then click again.") from None
+    return out
+
+
 def apply_to_file(out: Path, aid, text):
     """For a clip whose window is long gone (crash, reboot): edit that review file directly."""
     if out.suffix == ".json":
@@ -856,22 +962,24 @@ def apply_to_file(out: Path, aid, text):
                 write_md_review(clean, annots, out)
                 return True
         return False
-    data = out.read_bytes()
-    doc = fitz.open("pdf", data)
-    for page in doc:
-        for a in page.annots(types=KINDS):
-            if a.info.get("id") == aid:
-                who, said = a.info.get("title", ""), strip_pending(a.info.get("content", ""))
-                sgn = bool(who) and said.endswith(f" ({who})")
-                new = append(unsigned(said, who), text)  # append() drops PENDING_NOTE
-                a.set_info(content=signed(new, who) if sgn else new)
-                a.update()
-                tmp = out.with_name(out.name + ".tmp")
-                doc.save(tmp, garbage=1, deflate=True)
-                doc.close()
-                replace_retry(tmp, out)
-                return True
-    return False
+    def late(who, content):
+        said = strip_pending(content)
+        sgn = bool(who) and said.endswith(f" ({who})")
+        new = append(unsigned(said, who), text)  # append() drops PENDING_NOTE
+        return signed(new, who) if sgn else new
+
+    data = PDF.update_comment(out.read_bytes(), aid, late)
+    if data is None:
+        return False
+    with PDF.Doc(data) as d:  # read back before it replaces the file, as every save
+        if not any(r["id"] == aid and " ".join(text.split()) in " ".join(r["content"].split()) for r in d.annots_raw()):
+            raise SaveError(f"{out.name} was not updated: the check after writing found a difference. "
+                            "Nothing is lost; the text stays with its recording.")
+    backup_once(out)
+    tmp = out.with_name(out.name + ".tmp")
+    tmp.write_bytes(data)
+    replace_retry(tmp, out)
+    return True
 
 
 class Transcriber:
@@ -1069,7 +1177,7 @@ class Worker:
                 except Exception as e:  # noqa: BLE001  (no check is better than no comment)
                     log("courtesy check failed:", e)
             log(f"transcribed in {time.time() - t0:.1f}s ({len(self._jobs()) - 1} left)"
-                f"{' [safe mode]' if j.get('safe') else ''}: {text[:80]!r}")
+                f"{' [safe mode]' if j.get('safe') else ''}: {len(text)} characters")  # never the text (PRIVACY.md)
             if j.get("keep") and audio.exists():
                 keep_original(j, audio, said, text)
             # changed by safe mode: waits for the reviewer's approval, with what he said beside it (APPROVALS)
@@ -1216,6 +1324,9 @@ def make_app(review: Comments, stt: Transcriber, worker: Worker):
         # cancelled the goodbye, so the app lingered 5 minutes and its notifications came late (Daniel, 2026-10-28)
         clock["seen"] = time.time()
         data = request.get_json(force=True)
+        if getattr(review, "retired", False):  # a fresh session has the file now; this one must not write over it
+            log(f"ignored a save of {len(data.get('annots', []))} comments: this session of {review.src.name} has handed over")
+            return jsonify({"ok": True, "out": str(review.shown), "saved_at": time.strftime("%H:%M:%S")})
         try:
             path = review.save(data["annots"], int(data.get("ack", 0)))
         except Exception as e:  # noqa: BLE001
@@ -1223,6 +1334,33 @@ def make_app(review: Comments, stt: Transcriber, worker: Worker):
             return jsonify({"error": str(e)}), 500
         log(f"saved {len(data['annots'])} comments -> {path}")
         return jsonify({"ok": True, "out": path, "saved_at": time.strftime("%H:%M:%S")})
+
+    @app.post("/api/comments-file")
+    def comments_file():
+        """"Save as .md" at the top of the comment list: the comments alone, as the list shows them now."""
+        touch()
+        data = request.get_json(force=True)
+        if review.kind not in ("pdf", "md"):
+            return jsonify({"error": "A video's comments are already in a file of their own."}), 400
+        if getattr(review, "retired", False):
+            return jsonify({"error": "This file was opened again in another window: use that one."}), 409
+        try:
+            review.save(data["annots"], int(data.get("ack", 0)))  # also merges texts the window has not seen yet
+        except Exception as e:  # noqa: BLE001  (PDF open in Acrobat: the comments are in memory all the same)
+            log("save failed:", e)
+        try:
+            with review.lock:
+                byid = {a["id"]: a for a in review.annots}
+                annots = [byid[i] for i in data["order"] if i in byid]
+                path = write_comments_file(review, annots)
+        except Exception as e:  # noqa: BLE001
+            log("comments file failed:", e)
+            return jsonify({"error": str(e)}), 500
+        log(f"{len(annots)} comments alone -> {path}")
+        pending = set(review.pending_ids())
+        return jsonify({"path": str(path), "n": len(annots), "pending": sum(a["id"] in pending for a in annots),
+                        "flagged": sum(bool(a.get("flag")) for a in annots),
+                        "approve": sum(bool(a.get("approve")) for a in annots)})
 
     # A recording streams its pieces here while it runs (2026-10-29b). Daniel closed the video window in the middle
     # of a comment: the clip was only sent when the recording stopped, so it was lost with the window. Now the
@@ -1268,10 +1406,64 @@ def make_app(review: Comments, stt: Transcriber, worker: Worker):
     def recent():
         return jsonify({"files": [f for f in recent_files() if f != str(review.src)]})
 
+    # The next file is picked in the window itself (2026-11-09c, Daniel: "the dialog box to open the file doesn't
+    # appear"): folders and the files Voice Review opens, newest first; a file's path returns {"file": ...}.
+    @app.get("/api/browse")
+    def browse():
+        touch()
+        want = (request.args.get("dir") or "").strip().strip('"').strip()
+        d = Path(os.path.expandvars(want)).expanduser() if want else review.src.parent
+        try:
+            if d.is_file():
+                return jsonify({"file": str(d.resolve())})
+            if not d.is_dir():
+                return jsonify({"error": f"No such folder or file: {want}"})
+            d = d.resolve()
+            dirs, files = [], []
+            for e in os.scandir(d):
+                try:
+                    hidden = getattr(e.stat(follow_symlinks=False), "st_file_attributes", 0) & 6  # hidden, system
+                    if hidden or e.name.startswith((".", "$", "~$")):
+                        continue
+                    if e.is_dir():
+                        dirs.append(e.name)
+                    elif Path(e.name).suffix.lower() in VIDEO_EXTS | MD_EXTS | {".pdf"}:
+                        files.append({"name": e.name, "mtime": e.stat().st_mtime})
+                except OSError:
+                    pass
+        except OSError as ex:
+            return jsonify({"error": f"Cannot open {d}: {ex.strerror or ex}"})
+        dirs.sort(key=str.lower)
+        files.sort(key=lambda f: -f["mtime"])
+        return jsonify({"dir": str(d), "parent": str(d.parent) if d.parent != d else "", "sep": os.sep,
+                        "dirs": dirs, "files": files, "places": browse_places(review.src.parent)})
+
+    def handover():
+        """Step aside if the document changed on disk since this session loaded it (2026-11-11): wait for the clips
+        still queued (their text must reach the old review file first), then stop saving, leave the registry and
+        let a fresh process open the file, which sets the old review aside as for any new version (2026-10-30a)."""
+        if not changed_on_disk(review):
+            return {"changed": False}
+        t0 = time.time()
+        while worker.has_work() and time.time() - t0 < HANDOVER_WAIT_S:
+            time.sleep(0.5)
+        if worker.has_work():
+            log(f"{review.src.name} changed on disk, but comments are still being transcribed: not handing over yet")
+            return {"changed": True, "busy": True}
+        review.retired = True
+        unregister(review.src)
+        log(f"{review.src.name} changed on disk since this session loaded it; a fresh session will open it")
+        return {"changed": True, "retired": True}
+
+    @app.post("/api/handover")
+    def handover_route():
+        return jsonify(handover())
+
     @app.post("/api/open-other")
     def open_other():
         touch()
-        path = (request.get_json(force=True, silent=True) or {}).get("path") or pick_file(review.src.parent)
+        path = ((request.get_json(force=True, silent=True) or {}).get("path") or "").strip().strip('"').strip()
+        path = path or pick_file(review.src.parent)   # a pasted path may carry Explorer's "Copy as path" quotes
         if not path:
             return jsonify({"cancel": True})
         src = Path(path).resolve()
@@ -1280,8 +1472,20 @@ def make_app(review: Comments, stt: Transcriber, worker: Worker):
         if src.suffix.lower() not in VIDEO_EXTS | MD_EXTS | {".pdf"}:
             return jsonify({"error": "Voice Review opens PDF, Markdown and video files."}), 400
         if src == review.src.resolve():
-            return jsonify({"url": "/"})
-        port = running_session(src)
+            h = handover()
+            if not h["changed"]:
+                return jsonify({"url": "/"})
+            if h.get("busy"):
+                return jsonify({"error": busy_message(src)}), 409
+            port = None
+        else:
+            port = running_session(src)
+            if port:
+                h = ask_handover(port)
+                if h.get("busy"):
+                    return jsonify({"error": busy_message(src)}), 409
+                if h.get("retired"):
+                    port = None
         if not port:
             port = free_port(8765)
             exe = Path(sys.executable)
@@ -1298,6 +1502,55 @@ def make_app(review: Comments, stt: Transcriber, worker: Worker):
                 return jsonify({"error": f"{src.name} did not open (see the log)."}), 500
         log(f"closed {review.src.name}; the window moves to {src.name} (port {port})")
         return jsonify({"url": f"http://127.0.0.1:{port}/"})
+
+    # ---------- read aloud (2026-11-08) ----------
+    reader_dir = Path(setting("reader_dir", ""))
+
+    @app.get("/api/read/status")
+    def read_status():
+        ok, why = reader.available(reader_dir)
+        return jsonify({"available": ok and review.kind in ("pdf", "md"), "why": why, "voice_up": ok and reader.voice_up(0.5)})
+
+    @app.get("/api/read/segments")
+    def read_segments():
+        if review.kind != "pdf":
+            return jsonify({"segments": []})
+        if getattr(review, "read_segs", None) is None:
+            with review.lock:
+                review.read_segs, review.read_secs = reader.pdf_read(review.doc)
+        return jsonify({"segments": review.read_segs, "sections": review.read_secs})
+
+    @app.post("/api/read/speak")
+    def read_speak():
+        clock["seen"] = time.time()
+        j = request.get_json(force=True)
+        text = " ".join(str(j.get("text", "")).split())[:3000]
+        if not text:
+            return jsonify({"error": "no text"}), 400
+        try:
+            wav = reader.speak(reader_dir, text, min(2.0, max(0.5, float(j.get("speed", 1.0)))),
+                               min(2000, max(0, int(j.get("pause", 0)))), str(j.get("voice") or ""))
+        except Exception as e:  # noqa: BLE001
+            log("read aloud:", e)
+            return jsonify({"error": str(e)}), 503
+        return Response(wav, mimetype="audio/wav")
+
+    @app.post("/api/read/shorten")
+    def read_shorten():
+        clock["seen"] = time.time()
+        j = request.get_json(force=True)
+        segs = [{"kind": str(x.get("kind", "p")), "text": str(x.get("text", ""))[:20000]} for x in j.get("segments", [])][:5000]
+        pct = min(100.0, max(5.0, float(j.get("percent", 50))))
+        method = "rewrite" if j.get("method") == "rewrite" else "abridge"
+        lang = reader.LANG_NAMES.get(str(j.get("lang") or ""))
+        to = reader.LANG_NAMES.get(str(j.get("to") or ""))      # read in another language (2026-11-09)
+        log(f"read aloud: {len(segs)} paragraphs at {pct:.0f}% ({method}, {('into ' + to) if to else lang or 'its own language'})")  # never the text
+        return jsonify({"job": reader.start_shorten(reader_dir, segs, pct, method, lang, to)})
+
+    @app.get("/api/read/shorten/<jid>")
+    def read_job(jid):
+        r = reader.job(jid)
+        return (jsonify(r), 200) if r else (jsonify({"error": "no such job"}), 404)
 
     @app.post("/api/polish")
     def polish_now():
@@ -1367,19 +1620,37 @@ def make_app(review: Comments, stt: Transcriber, worker: Worker):
             left = len(worker.pending())
             if gone and left and not warned:  # window closed with comments still queued: say so outside it
                 warned = True
+                # Daniel closed a window "while it was checking courtesy" and did not know what would happen to it
+                # (2026-10-22, TODO item 2): say that both go on without the window and that nothing is lost.
+                st = load_settings()
+                doing = ("transcribed and rewritten by safe mode" if st.get("safe") else
+                         "transcribed and checked for courtesy" if worker.polisher.available() else "transcribed")
                 notify(f"Not ready to send: {review.src.name}",
-                       f"{left} spoken comment{'s are' if left > 1 else ' is'} still being transcribed. Don't send the "
-                       "file yet; you will get a message when it is complete.")
+                       f"{left} spoken comment{'s are' if left > 1 else ' is'} still being {doing}. This goes on "
+                       "without the window, and nothing will be lost. Don't send the file yet; you will get a message "
+                       "when it is complete.")
             if gone and not worker.has_work():  # queued clips are finished and saved first
                 flagged = sum(1 for a in review.annots if a.get("flag")) if review.kind in ("pdf", "md") else 0
-                if flagged:  # the window asked once before closing; this reminder outlives it (2026-10-28)
+                try:
+                    waiting = len(approvals(review.out))  # safe-mode rewrites not approved yet (2026-10-29f)
+                except Exception:  # noqa: BLE001
+                    waiting = 0
+                if flagged or waiting:  # the window asked once before closing; this reminder outlives it (2026-10-28)
+                    parts = []
+                    if flagged:
+                        parts.append(f"{flagged} comment{'s' if flagged > 1 else ''} may not be courteous: "
+                                     f"{'they were' if flagged > 1 else 'it was'} written as you said "
+                                     f"{'them' if flagged > 1 else 'it'} and marked ⚠.")
+                    if waiting:
+                        parts.append(f"{waiting} comment{'s' if waiting > 1 else ''} rewritten by safe mode "
+                                     f"wait{'' if waiting > 1 else 's'} for your approval.")
                     notify(f"Check before sending: {review.src.name}",
-                           f"{flagged} comment{'s' if flagged > 1 else ''} may not be courteous and "
-                           f"{'are' if flagged > 1 else 'is'} flagged. Open the file in Voice Review to rewrite or keep "
-                           f"{'them' if flagged > 1 else 'it'}.")
-                if warned:
+                           (f"All comments are transcribed and saved in {review.shown.name}. " if warned else "")
+                           + " ".join(parts) + f" Reopen {review.src.name} in Voice Review to decide.")
+                elif warned:
                     notify(f"Ready to send: {review.src.name}",
-                           f"All comments are transcribed and saved in {review.shown.name}.")
+                           f"All comments are transcribed and saved in {review.shown.name}."
+                           + (" None was flagged by the courtesy check." if worker.polisher.available() else ""))
                 log("window closed and queue empty, exiting")
                 unregister(review.src)
                 os._exit(0)
@@ -1391,7 +1662,8 @@ def make_app(review: Comments, stt: Transcriber, worker: Worker):
 def close_window(title):
     """Ask the top-level window titled `title` to close, as its X would (WM_CLOSE). Only a title ending in
     " · voice review" is accepted, so no other program's window can be closed this way. Windows only."""
-    if sys.platform != "win32" or not title.endswith(" · voice review"):
+    # "Voice Review" alone is the title of a window whose file is closed (Quit on that screen, 2026-11-09c)
+    if sys.platform != "win32" or not (title.endswith(" · voice review") or title == "Voice Review"):
         return False
     import ctypes
     from ctypes import wintypes
@@ -1461,6 +1733,42 @@ def running_session(src: Path):
     return int(r["port"])
 
 
+def src_stamp(src: Path):
+    """When and how big the file was, to notice it being rewritten (2026-11-11)."""
+    try:
+        st = src.stat()
+        return st.st_mtime_ns, st.st_size
+    except OSError:
+        return None
+
+
+def changed_on_disk(review):
+    """The document was rewritten since this session loaded it (2026-11-11, Daniel: "a real bug: Voice Review opens a
+    different file than the one I pasted"). Claude rewrote README.md while Daniel's session of it was still alive; opening
+    README.md again reused that session and showed the text loaded before the rewrite, twice. Never when the comments are
+    written into the document itself: then the session changes the file and the change is its own."""
+    if review.out == review.src:
+        return False
+    return src_stamp(review.src) != getattr(review, "loaded", None)
+
+
+def ask_handover(port):
+    """Ask the live session on `port` to step aside if its document changed on disk (see handover in make_app)."""
+    try:
+        req = urllib.request.Request(f"http://127.0.0.1:{port}/api/handover", data=b"{}", method="POST",
+                                     headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=HANDOVER_WAIT_S + 20) as r:
+            return json.loads(r.read().decode("utf-8"))
+    except Exception as e:  # noqa: BLE001  (an old version without the route, or a session exiting): reuse as before
+        log("handover request failed:", e)
+        return {}
+
+
+def busy_message(src: Path):
+    return (f"{src.name} has changed since it was opened, but its last spoken comments are still being transcribed. "
+            "Try again in a minute.")
+
+
 def register(src: Path, port):
     registry(src).write_text(json.dumps({"pid": os.getpid(), "port": port, "src": str(src)}), encoding="utf-8")
 
@@ -1499,6 +1807,29 @@ def free_port(start):
     raise SystemExit("no free port")
 
 
+def browse_places(here):
+    """The shortcuts above the in-window file list: this file's folder, the usual user folders, Dropbox, the drives."""
+    home = Path.home()
+    out = [("This file's folder", here)]
+    out += [(n, home / n) for n in ("Desktop", "Documents", "Downloads")]
+    out += [("Dropbox", p) for p in [home / "Dropbox"] + [Path(f"{c}:\\Dropbox") for c in "CDEFG"]]
+    if sys.platform == "win32":
+        import ctypes
+        mask = ctypes.windll.kernel32.GetLogicalDrives()   # no disk access, so a slow network drive cannot hang it
+        out += [(f"{c}:", Path(f"{c}:\\")) for i, c in enumerate("ABCDEFGHIJKLMNOPQRSTUVWXYZ") if mask >> i & 1 and c > "B"]
+    else:
+        out.append(("Computer", Path("/")))
+    seen, places = set(), []
+    for name, p in out:
+        try:
+            if p.is_dir() and str(p) not in seen and not (name == "Dropbox" and any(x["name"] == "Dropbox" for x in places)):
+                seen.add(str(p))
+                places.append({"name": name, "path": str(p.resolve()) if len(str(p)) > 3 else str(p)})
+        except OSError:
+            pass
+    return places
+
+
 def pick_file(start=None):
     if sys.platform == "darwin":
         r = subprocess.run(["osascript", "-e", 'POSIX path of (choose file with prompt "PDF, Markdown or video to review")'],
@@ -1509,10 +1840,20 @@ def pick_file(start=None):
                             "--file-filter=PDF, Markdown or video | *.pdf *.md *.markdown *.mp4 *.m4v *.mov *.webm *.mkv",
                             "--file-filter=All files | *"], capture_output=True, text=True)
         return r.stdout.strip()
-    # an owner form that stays on top, so the dialog opens in front of the browser window (2026-10-29b)
+    # The dialog must open in FRONT of the browser (2026-11-09, Daniel: "that open file window doesn't show up").
+    # The app is a background process, and Windows keeps a background process's new windows behind the one in use;
+    # an owner form that was never shown was not topmost either (2026-10-29b). Now the owner is SHOWN (invisible,
+    # off screen, topmost), an Alt tap lifts the foreground lock, and the dialog it owns is topmost with it.
     folder = str(start).replace("'", "''") if start else ""
-    ps = ("Add-Type -AssemblyName System.Windows.Forms;"
-          "$o=New-Object System.Windows.Forms.Form;$o.TopMost=$true;"
+    ps = ("Add-Type -AssemblyName System.Windows.Forms;Add-Type -AssemblyName System.Drawing;"
+          "Add-Type -Namespace VR -Name U -MemberDefinition '"
+          "[DllImport(\"user32.dll\")] public static extern bool SetForegroundWindow(IntPtr h);"
+          "[DllImport(\"user32.dll\")] public static extern void keybd_event(byte k, byte s, uint f, UIntPtr e);';"
+          "$o=New-Object System.Windows.Forms.Form;$o.TopMost=$true;$o.ShowInTaskbar=$false;$o.Opacity=0;"
+          "$o.FormBorderStyle='None';$o.StartPosition='Manual';$o.Size=New-Object System.Drawing.Size(1,1);"
+          "$o.Location=New-Object System.Drawing.Point(-32000,-32000);$o.Show();"
+          "[VR.U]::keybd_event(0x12,0,0,[UIntPtr]::Zero);[VR.U]::keybd_event(0x12,0,2,[UIntPtr]::Zero);"
+          "[void][VR.U]::SetForegroundWindow($o.Handle);$o.Activate();"
           "$d=New-Object System.Windows.Forms.OpenFileDialog;"
           + (f"$d.InitialDirectory='{folder}';" if folder else "") +
           "$d.Filter='PDF, Markdown or video|*.pdf;*.md;*.markdown;*.mp4;*.m4v;*.mov;*.webm;*.mkv|All files|*.*';"
@@ -1522,17 +1863,63 @@ def pick_file(start=None):
     return r.stdout.strip()
 
 
+# The window's own browser profile (2026-11-11b, TODO item 6). Daniel: "users should be prompted only once to grant
+# microphone access." The browser keeps that permission per site, and the port is part of the site, so every file
+# opened while another session was still alive (port 8766, 8767...) asked again; his Brave had a lasting "Allow"
+# for 8765 only (the others were "this time" answers). The window now always opens in this profile, where the
+# microphone is allowed in advance for the app's own ports, 127.0.0.1:8765 to 8814 (free_port's range), and
+# nowhere else. It also bypasses proxies and VPNs from the first window (the 2026-10-21 fallback).
+# config.json "own_window_profile": false goes back to the browser's normal profile.
+WINDOW_PROFILE = QUEUE.parent / "window-profile"
+APP_PORTS = range(8765, 8815)
+
+
+def allow_microphone(profile: Path):
+    """Write the microphone exception for the app's ports into the profile, unless that browser is running (it keeps
+    its preferences in memory and would write over them; it read them when it started)."""
+    if (profile / "lockfile").exists() or (profile / "SingletonLock").exists():
+        return
+    f = profile / "Default" / "Preferences"
+    try:
+        prefs = json.loads(f.read_text(encoding="utf-8")) if f.exists() else {}
+    except (OSError, ValueError):
+        prefs = {}
+    ex = prefs.setdefault("profile", {}).setdefault("content_settings", {}).setdefault("exceptions", {})
+    mic = ex.setdefault("media_stream_mic", {})
+    stamp = str(int((time.time() + 11644473600) * 1e6))  # Chromium's clock: microseconds since 1601
+    added = 0
+    for p in APP_PORTS:
+        k = f"http://127.0.0.1:{p},*"
+        if mic.get(k, {}).get("setting") != 1:
+            mic[k] = {"last_modified": stamp, "setting": 1}
+            added += 1
+    if not added:
+        return
+    try:
+        f.parent.mkdir(parents=True, exist_ok=True)
+        tmp = f.with_name("Preferences.voice-review.tmp")
+        tmp.write_text(json.dumps(prefs), encoding="utf-8")
+        os.replace(tmp, f)
+        log(f"  microphone allowed for the app's {added} ports in {profile}")
+    except OSError as e:
+        log("could not write the window profile's microphone permission:", e)
+
+
 def open_window(url, window=None, fullscreen=False, isolated=False):
     """window: (x, y, w, h) to place it; fullscreen: the whole screen (two documents, 2026-10-19);
-    else maximized. isolated: a browser of its own (own profile, no proxy), for when the normal window
-    never reached the app (2026-10-21: a laptop with a VPN on)."""
+    else maximized. The window has a browser profile of its own (WINDOW_PROFILE: the microphone is never
+    asked per port; no proxy). isolated: that profile even where config.json turned it off, for when the
+    normal window never reached the app (2026-10-21: a laptop with a VPN on)."""
     edge = next((e for e in EDGES if e.exists()), None)
     if edge:
         place = (["--start-fullscreen"] if fullscreen else
                  [f"--window-position={window[0]},{window[1]}", f"--window-size={window[2]},{window[3]}"]
                  if window else ["--start-maximized"])
-        own = ([f"--user-data-dir={QUEUE.parent / 'window-profile'}", "--no-proxy-server",
-                "--proxy-bypass-list=<-loopback>", "--no-first-run", "--no-default-browser-check"] if isolated else [])
+        own = []
+        if isolated or CONFIG.get("own_window_profile", True) is not False:  # not setting(): its "or default" reads false as unset
+            allow_microphone(WINDOW_PROFILE)
+            own = [f"--user-data-dir={WINDOW_PROFILE}", "--no-proxy-server",
+                   "--proxy-bypass-list=<-loopback>", "--no-first-run", "--no-default-browser-check"]
         subprocess.Popen([str(edge), f"--app={url}", *own, *place])
     elif sys.platform != "win32" and shutil.which("firefox"):
         subprocess.Popen(["firefox", "--new-window", url])
@@ -1617,6 +2004,9 @@ def main():
         sys.exit(f"not found: {src}")
 
     live = None if args.duo else running_session(src)
+    if live and ask_handover(live).get("retired"):  # its file changed on disk since it opened it (2026-11-11)
+        log(f"{src.name} changed on disk; the session on port {live} handed over, starting a fresh one")
+        live = None
     if live:
         url = f"http://127.0.0.1:{live}/" + ("?fit=1" if args.fit else "")
         log(f"{src.name} is still open in another session (port {live}), probably finishing its recordings; "
@@ -1628,6 +2018,7 @@ def main():
     remember(src)
     ext = src.suffix.lower()
     review = VideoReview(src) if ext in VIDEO_EXTS else MdReview(src) if ext in MD_EXTS else Review(src)
+    review.loaded = src_stamp(src)  # to notice the file being rewritten while this session lives (2026-11-11)
     stt = Transcriber()
     worker = Worker(review, stt)
     port = free_port(args.port)

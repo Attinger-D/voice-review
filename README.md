@@ -40,6 +40,10 @@ download with its source and fingerprint, and every file the app keeps on your c
   Acrobat, Zotero and other readers also show DA as the comment's author.
 - **Where comments go.** By default into a copy, `name_review.pdf`, so the original is
   never changed. Or, for Zotero and other reference managers, into the PDF itself.
+- **Only your comments, without the PDF**, for example for a journal: **Save as .md**, at the top of the
+  comment list, writes them to `name_comments.md`, each with its page and the words it is about. Your
+  initials are left out.
+- **Prefer to type?** Click a highlight and type in its box.
 - **Your original words**, if you want them: each recording kept as an mp3 with what you
   actually said, in a private folder on your computer, never next to the PDF.
 - **100 languages.** Tick the ones you speak in the settings; with one ticked, transcription
@@ -84,7 +88,7 @@ microphone, 8 GB of RAM, about 5 GB of disk. No graphics card. Full instructions
 ## Install (Linux, macOS)
 
 From source, with one script: [INSTALL-linux.md](INSTALL-linux.md) and
-[INSTALL-macos.md](INSTALL-macos.md) (untested on a Mac).
+[INSTALL-macos.md](INSTALL-macos.md) (lightly tested on a Mac).
 
 ## Models
 

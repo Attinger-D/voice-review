@@ -18,15 +18,27 @@
   <button id="approvePill" class="pill approve" hidden></button>
   <span class="spacer"></span>
   <label title="Start listening as soon as you finish a highlight"><input type="checkbox" id="autoDictate"> Dictate right after highlighting</label>
-  <!-- Comments first, the button used most; then Copy, used rarely (Daniel, 2026-10-27) -->
-  <button id="toggleList">Comments (<span id="count">0</span>)</button>
+  <!-- 2026-11-09c (Daniel's comments on the numbered bars): Comments first, as a switch; buttons say what they do in
+       words ("people should not need a glossary"); Search before Copy, Copy further right; zoom is one button;
+       Close file is part of Finish. reader.js puts 🔊 Read ▾ after Comments, settings.js ⚙ Settings before Help. -->
+  <button id="toggleList" class="switch on" role="switch" aria-checked="true" title="Show or hide the list of comments on the right">Comments <span id="count" class="count">0</span></button>
+  <button id="searchBtn" title="Search the text (Ctrl+F)">🔍 Search</button>
+  <button id="zoomBtn" class="zoomBtn" title="Zoom: − and +, fit the width or the whole page (also Ctrl + mouse wheel, Ctrl + plus / minus, Ctrl+0)">Zoom <span id="zoomLabel"></span> ▾</button>
   <button id="copyBtn" title="Copy text: click here, then drag across the text you want. (Ctrl + drag copies at any time.)">📋 Copy</button>
-  <button id="searchBtn" title="Search the text (Ctrl+F)">🔍</button>
-  <button id="zoomOut" title="Zoom out">−</button><span id="zoomLabel"></span><button id="zoomIn" title="Zoom in">+</button>
   <button id="fullBtn" title="Full screen: the page fills the whole screen height (F). Esc to leave.">⛶ Full screen</button>
-  <button id="finishBtn" title="Finish: waits until every comment is transcribed, shows any that may not be courteous or that safe mode rewrote, then saves and closes">✓ Finish</button>
-  <button id="helpBtn" title="How it works">?</button>
+  <button id="finishBtn" title="Finish: waits until every comment is transcribed, shows any that may not be courteous or that safe mode rewrote, saves, then lets you open another file">✓ Finish</button>
+  <button id="helpBtn" title="How it works, questions, and the video walkthrough">? Help</button>
 </header>
+
+<!-- one zoom panel for the top bar and the full-screen bar (2026-11-09c: "a single button instead of those three") -->
+<div id="zoomPop" class="popPanel" hidden>
+  <button id="zoomOut" title="Zoom out (Ctrl + minus)">−</button>
+  <input type="range" id="zoomRange" min="40" max="400" step="5" title="Zoom level">
+  <button id="zoomIn" title="Zoom in (Ctrl + plus)">+</button>
+  <span id="zoomPopLabel" class="zoomPopLabel"></span>
+  <button id="zoomFitW" class="fitBtn" title="Fit the page's width to the window (Ctrl+0)">Fit width</button>
+  <button id="zoomFitH" class="fitBtn" title="The whole page on the screen">Whole page</button>
+</div>
 <main>
   <div id="pages"></div>
   <aside id="list"></aside>
@@ -37,10 +49,12 @@
   <button id="fsFlag" class="pill flag" hidden></button>
   <button id="fsApprove" class="pill approve" hidden></button>
   <label title="Start listening as soon as you finish a highlight"><input type="checkbox" id="fsAutoDictate"> Dictate after highlight</label>
-  <button id="fsSearch" class="iconBtn" title="Search the text (Ctrl+F)">🔍</button>
-  <button id="fsList" title="Show or hide the comment list">Comments</button>
-  <button id="fsHelp" class="iconBtn" title="How it works, and questions (FAQ)">?</button>
-  <button id="fsFinish" title="Finish: waits until every comment is transcribed, shows any that may not be courteous, then saves and closes">✓ Finish</button>
+  <button id="fsList" class="switch on" title="Show or hide the comment list">Comments</button>
+  <button id="fsSearch" title="Search the text (Ctrl+F)">🔍 Search</button>
+  <button id="fsZoom" class="zoomBtn" title="Zoom: − and +, fit the width or the whole page">Zoom <span id="fsZoomLabel"></span> ▾</button>
+  <button id="fsCopy" title="Copy text: click here, then drag across the text you want. (Ctrl + drag copies at any time.)">📋 Copy</button>
+  <button id="fsHelp" title="How it works, and questions (FAQ)">? Help</button>
+  <button id="fsFinish" title="Finish: waits until every comment is transcribed, shows any that may not be courteous, saves, then lets you open another file">✓ Finish</button>
   <button id="fsExit" title="Leave full screen (Esc or F)">✕ Exit full screen</button>
 </div>
 
@@ -70,7 +84,7 @@
 </div>
 
 <div id="popup" hidden>
-  <div class="popup-head" title="Drag to move this box anywhere; it stays there. Double-click to put it back under the highlight."><span id="popupWhere"></span><button id="popupClose" title="Close (Esc)">×</button></div>
+  <div class="popup-head" title="Drag to move this box anywhere; it stays there. Double-click to put it back under the highlight."><span id="popupWhere"></span><button id="popupClose" title="Close (Z, Esc or Ctrl+Enter)">×</button></div>
   <div id="popupQuote"></div>
   <div id="flagBar" hidden><span>⚠ This comment may not be courteous.</span>
     <button id="flagRewrite" title="A small model on this computer rewrites it politely; you can still edit it">Rewrite politely</button>
@@ -94,17 +108,21 @@
     <li><b>📋 Copy</b>, then drag across text, or <b>Ctrl + drag</b> at any time, to <b>copy</b> it, without making a highlight: it turns blue and goes to the clipboard as plain text, with no formatting. Paste it anywhere with <b>Ctrl+V</b>.</li>
     <li><b>Prefer to type, or need to fix a word?</b> Click the highlight and type in its box. Typed text is saved as it is.</li>
     <li><b>Double-click a highlight</b> and speak. Click <b>Stop</b>, press <b>Ctrl+Enter</b>, close the note, or double-click the next highlight to finish. The text fills in by itself later.</li>
-    <li>Click a highlight to read or type its comment. <b>Esc</b> closes it.</li>
+    <li>Click a highlight to read or type its comment. <b>Z</b> (or <b>Esc</b>, or <b>Ctrl+Enter</b>) closes it and takes you back to reading, also in full screen; while you type in the box, Z is just a letter.</li>
     <li><b>Drag the comment box by its title bar</b> to see the text underneath, even while you speak (recording goes on). It stays where you leave it, also for the next comments; normal view and full screen each remember their own spot. <b>Double-click the title bar</b> to put it back under the highlight.</li>
     <li><b>Ctrl+F</b> (or <b>🔍</b>) to search the text, also in full screen: <b>Enter</b> / <b>Shift+Enter</b> (or <b>F3</b>) go to the next / previous match, <b>Esc</b> or <b>✕</b> closes it. Matches are green; they never get in the way of highlighting.</li>
     <li><b>⛶ Full screen</b> (or <b>F</b>): the page fills the whole screen height; <b>Page Down / Page Up</b> go page by page; <b>Esc</b> or <b>F</b> to leave.</li>
     <li><b>Before you send the PDF</b>, wait until nothing is queued (the window title shows "⏳ 3 left" until then). If you close the window earlier, a notification tells you when the file is ready to send. Until then, every unfinished comment says in the PDF itself that it is still being transcribed, so a file sent too early never hides a missing comment.</li>
     <li>Recordings wait in a queue and are transcribed one at a time in the background, so you never wait: move on to the next comment. A blue badge means "queued"; the text fills in by itself. Closing the window, or even a crash or restart, does not lose a recording: it is finished and saved into the PDF later.</li>
+    <li><b>Still listening after 3 minutes?</b> A voice on this computer says so, then again every minute; the recording pauses while it speaks, so its words never reach your comment. Nothing is stopped for you.</li>
     <li><b>🎤</b> on the top bar turns red while it listens. <b>⏳ 3 left</b> means three recordings are still being transcribed.</li>
     <li><b>⚙ Settings</b>: the languages you speak (any of 100), the microphone, dictate right after highlighting, safe mode and its rules, your initials, keeping your recordings, and where comments are saved.</li>
     <li><b>🛡 Safe mode</b> (in ⚙): what you say is rewritten politely before it is written down (no swearing, no insults, no remarks about anyone's gender or origin; every technical point kept). Done on this computer. Each rewrite waits for you, with what you said beside it: <b>✓ Approve</b> it, edit it, or <b>Use what I said</b>; 🛡 at the top opens the next one.</li>
     <li>Everything saves automatically (<b>✓</b> on the top bar; point at it to see the file): a <b>_review.pdf</b> copy, so the original PDF is never changed, or, if you chose it in <b>⚙</b>, the PDF itself (for Zotero).</li>
-    <li><b>✕ Close file</b>: closes this file (a recording in progress is kept) and lets you open another in the same window. Comments still being transcribed finish by themselves.</li>
+    <li><b>Save as .md</b> (top of the comment list): saves only the comments, each with its page and the words it is about, in a separate file next to the document, <b>_comments.md</b>.</li>
+    <li><b>✓ Finish</b>: waits for the transcriptions, shows the comments to check, saves, then closes this file and lets you open another in the same window (or quit). A recording in progress is kept.</li>
+    <li><b>Zoom</b>: click it for − and +, a slider, <b>Fit width</b> and <b>Whole page</b>. Ctrl + mouse wheel, Ctrl + plus / minus and Ctrl+0 work too.</li>
+    <li><b>🔊 Read</b> (if the Article Reader is on this computer): Emma reads the document aloud from the paragraph at the top of the screen and marks it on the page; <b>Alt+R</b> pauses and resumes, <b>■</b> stops. The <b>▾</b> beside it chooses what to read (from here, this section, a section of the table of contents), the length (Full or a share such as 50%: a shorter reading, made on this computer) and her speed (keys <b>[</b> and <b>]</b> while she reads). She pauses while you dictate a comment and goes on when you stop.</li>
     <li>Speech is transcribed on this computer. Nothing is sent to the cloud.</li>
   </ul>
   <button id="helpClose">Got it</button>
@@ -113,5 +131,7 @@
 <script src="/static/app.js"></script>
 <script src="/static/settings.js"></script>
 <script src="/static/closefile.js"></script>
+<script src="/static/reader.js"></script>
+<script src="/static/bar.js"></script>
 </body>
 </html>

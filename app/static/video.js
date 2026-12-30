@@ -369,6 +369,8 @@ document.addEventListener("keydown", (ev) => {
   else if (ev.key === "ArrowLeft") { V.currentTime = Math.max(0, V.currentTime - 5); ev.preventDefault(); }
   else if (ev.key === "ArrowRight") { V.currentTime = Math.min(V.duration || 0, V.currentTime + 5); ev.preventDefault(); }
   else if (ev.key === "Enter" && ev.ctrlKey && S.recFor) { stopDictation(); ev.preventDefault(); }
+  // Z, as in the PDF window (TODO item 1): back to watching = stop listening (the clip is queued) and play on
+  else if ((ev.key === "z" || ev.key === "Z") && !ev.altKey && !ev.metaKey && !ev.shiftKey) { if (V.paused) V.play(); ev.preventDefault(); }
   else if (ev.key === "s" && ev.ctrlKey) { save(); ev.preventDefault(); }
   else if ((ev.key === "f" || ev.key === "F") && !ev.ctrlKey && !ev.altKey) { toggleFull(); ev.preventDefault(); }
   else if (ev.key === "[") { stepRate(-1); ev.preventDefault(); }

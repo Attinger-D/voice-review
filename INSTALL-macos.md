@@ -1,8 +1,7 @@
-# Installing Voice Review on macOS (untested)
+# Installing Voice Review on macOS
 
-**Nobody has run Voice Review on a Mac yet.** The code has the macOS pieces (data folder, browser
-window, file dialog, notifications), but until someone with a Mac confirms that it works, treat this
-as a first attempt, and please report what happens.
+**Lightly tested.** One person has installed Voice Review on a Mac with these steps and used it (December
+2026). We have no Mac ourselves, so please report what happens.
 
 > **Confidentiality.** Voice Review is made for confidential documents. Your documents, recordings and
 > comments never leave your computer: speech recognition and safe mode run on it, and nothing is sent to
@@ -20,7 +19,7 @@ as a first attempt, and please report what happens.
 ## Install
 
 ```
-git clone <this repository> voice-review
+git clone https://github.com/Attinger-D/voice-review.git voice-review
 cd voice-review
 bash packaging/linux/install.sh
 ```
@@ -29,6 +28,21 @@ The same script as on Linux (see [INSTALL-linux.md](INSTALL-linux.md) for its op
 compiles llama.cpp (a few minutes, using Apple's Metal), and puts models and settings in
 `~/Library/Application Support/VoiceReview`. It adds the command `~/.local/bin/voice-review`; there
 is no menu entry or Dock icon. Add `~/.local/bin` to your `PATH` if it is not there.
+
+## Update
+
+Close Voice Review. In Terminal, go to the folder you made above (`cd voice-review`), then:
+
+```
+git pull
+bash packaging/linux/install.sh
+```
+
+This is much quicker than the first installation: the speech models, your settings and your reviewed files are
+kept. If you downloaded a ZIP from GitHub instead of using `git clone`, download the new ZIP, unzip it, and run the
+second command in the new folder.
+
+If you installed with options such as `--no-safe-mode`, give them again.
 
 ## Use
 

@@ -50,7 +50,8 @@ PYTHON PACKAGES (python\\Lib\\site-packages)
 
 # Packages whose metadata does not state the licence plainly; checked by hand 2026-10-21.
 KNOWN = {
-    "pymupdf": "GNU AGPL-3.0, or Artifex commercial licence (dual)",
+    "pypdfium2": "BSD-3-Clause or Apache-2.0; bundles PDFium (BSD-3-Clause) and its parts (FreeType under the FTL, "
+                 "libjpeg-turbo, OpenJPEG, libpng, zlib, ICU, HarfBuzz, Little CMS...), texts in its dist-info licenses folder",
     "av": "BSD-3-Clause; its bundled FFmpeg libraries are LGPL-2.1-or-later",
     "llama_cpp_python": "MIT (includes llama.cpp, MIT)",
     "ctranslate2": "MIT",

@@ -402,7 +402,7 @@ def main():
     ver = (ROOT / "VERSION.txt").read_text(encoding="utf-8").strip() if (ROOT / "VERSION.txt").exists() else "Voice Review"
     print(f"{ver}: setup\n")
     home = choose_and_copy(a)
-    print(f"Voice Review is installed in {home}\n")
+    print(f"{ver} is installed in {home}\n")
     print("Downloads, once per computer, from huggingface.co (no account; your documents are never sent):")
     print("  - a speech-to-text model: Whisper (OpenAI), MIT licence")
     if not a.no_safe_mode:
@@ -480,7 +480,9 @@ def main():
 
     size = sum(f.stat().st_size for f in SHARED.rglob("*") if f.is_file()) / 2**30
     print(f"\nModels: {SHARED} ({size:.1f} GB, shared by every copy of the app on this computer).")
-    print("\nDone. Double-click 'Voice Review' on the desktop or in the Start menu, or right-click a PDF or a"
+    # the version again at the end, where it is seen: the first line has scrolled away (Daniel, 2026-11-04)
+    print(f"\nDone: {ver} is installed in {home}")
+    print("Double-click 'Voice Review' on the desktop or in the Start menu, or right-click a PDF or a"
           " video > Send to > Voice Review.\nThe first time, the browser asks for the microphone: allow it."
           "\nFrom now on the app works without internet, also in airplane mode.")
     if not same_dir(home, ROOT):

@@ -17,9 +17,9 @@
   <span class="spacer"></span>
   <label title="Pausing the video starts listening; Play stops it"><input type="checkbox" id="listenOnPause" checked> Listen when I pause</label>
   <span id="speedTop" title="Playback speed, 0.5x to 1.5x; − and + or the keys [ and ] step by 5 %. Double-click the number for normal speed.">Speed <button class="spd" data-d="-1" title="5 % slower ([)">−</button><input type="range" id="speedSlider" min="0.5" max="1.5" step="0.05" value="1"><button class="spd" data-d="1" title="5 % faster (])">+</button> <span id="speedVal">1.00x</span></span>
-  <button id="toggleList">Comments (<span id="count">0</span>)</button>
+  <button id="toggleList" class="switch on" role="switch" aria-checked="true" title="Show or hide the list of comments">Comments <span id="count" class="count">0</span></button>
   <button id="fullBtn" title="Full screen: the video, the comment bar and the panel (F). Esc to leave.">⛶ Full screen</button>
-  <button id="helpBtn" title="How it works">?</button>
+  <button id="helpBtn" title="How it works, questions, and the video walkthrough">? Help</button>
 </header>
 <!-- Playback speed (2026-10-27): settings.js moves this into the ⚙ panel (Daniel: one top bar, no Advanced row) -->
 <div id="speedRow" hidden>
@@ -61,10 +61,12 @@
     <li>Pause and say nothing: no comment is kept.</li>
     <li>Recordings are transcribed one at a time in the background; the text fills in by itself (blue = queued). Closing the window does not lose anything.</li>
     <li>Click a comment, in the list or on the bar under the video, to jump there and read or edit it. ← → skip 5 seconds.</li>
+    <li><b>Prefer to type, or need to fix a word?</b> Click the comment and type in its box. Typed text is saved as it is.</li>
+    <li><b>Z</b> (when you are not typing): stop listening and play on.</li>
     <li><b>Speed</b>: <b>−</b> and <b>+</b> on the top bar, also in full screen (top left), or the keys <b>[</b> slower, <b>]</b> faster, 5 % a step; double-click the number for normal speed. The voice keeps its pitch. Remembered for the next video.</li>
     <li>The comment you are on is <b>one line under the video</b> (beside it, for a tall video): click it to read or type more.</li>
     <li><b>🎤</b> on the top bar turns red while it listens. <b>⚙</b> also holds the languages you speak (any of 100), the microphone and 🛡 safe mode.</li>
-    <li><b>✕ Close file</b>: closes this video (a recording in progress is kept) and lets you open another file in the same window.</li>
+    <li><b>✓ Finish</b>: closes this video (a recording in progress is kept) and lets you open another file in the same window.</li>
     <li>Comments save automatically to <b>&lt;video&gt;_review.md</b> next to the video, plain text you can read or send. Speech never leaves this computer.</li>
   </ul>
   <button id="helpClose">Got it</button>
@@ -73,5 +75,6 @@
 <script src="/static/video.js"></script>
 <script src="/static/settings.js"></script>
 <script src="/static/closefile.js"></script>
+<script src="/static/bar.js"></script>
 </body>
 </html>
